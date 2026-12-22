@@ -3,9 +3,10 @@
 //! as well as extending [Verus standard library(vstd)](https://verus-lang.github.io/verus/verusdoc/vstd) with additional functionality.
 #![no_std]
 #![feature(sized_hierarchy)]
+#![feature(min_specialization)]
 #![feature(btree_cursors)]
 #![feature(proc_macro_hygiene)]
-#![cfg_attr(verus_keep_ghost, feature(allocator_api))]
+#![cfg_attr(verus_keep_ghost, feature(allocator_ext))]
 #![allow(non_snake_case)]
 #![allow(unused_parens)]
 #![allow(unused_braces)]
@@ -14,6 +15,8 @@
 #![allow(rustdoc::broken_intra_doc_links)]
 
 extern crate alloc;
+
+pub use vstd_extra_macros::SpecAccessors;
 
 pub mod arithmetic;
 pub mod array_ptr;
@@ -29,16 +32,12 @@ pub mod function_properties;
 pub mod ghost_tree;
 pub mod layout;
 pub mod number;
-pub mod objective;
 pub mod once;
 pub mod ownership;
-pub mod panic;
 pub mod resource;
 #[cfg(feature = "irc11")]
 pub mod scheduler_thread_view;
 
-#[macro_use]
-pub mod trans_macros;
 pub mod map_extra;
 
 pub mod prelude;

@@ -456,11 +456,11 @@ impl<T, O> RcuRootAtomicState<T, O> {
                 }
             },
             None => RcuRootProtection {
-                    info: None,
-                    lease: None,
-                    null_reader: Some(reader),
-                    subjective: core::marker::PhantomData,
-                },
+                info: None,
+                lease: None,
+                null_reader: Some(reader),
+                subjective: core::marker::PhantomData,
+            },
         }
     }
 

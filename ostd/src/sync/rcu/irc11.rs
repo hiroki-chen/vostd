@@ -826,9 +826,7 @@ impl<'a, P: NonNullPtr> Irc11RcuReadGuard<'a, P> {
             self.inv(),
         ensures
             (res is Some) == self.is_some(),
-            res matches Some(reference) ==> exists|
-                permission: P::RefPermission<'b>,
-            |
+            res matches Some(reference) ==> exists|permission: P::RefPermission<'b>|
                 #![trigger permission.inv()]
                 #![trigger P::ref_perm_view_permission(permission)]
                 permission.inv() && P::ref_rel_perm(reference, permission)
@@ -1006,9 +1004,9 @@ impl<P: NonNullPtr> PendingRcuDrop<P> {
     }
 }
 
-impl<P: NonNullPtr + Send> RawCallbackContextWithProof<(RcuReclaimPermit, ViewSeen)> for PendingRcuDrop<
-    P,
-> {
+impl<P: NonNullPtr + Send> RawCallbackContextWithProof<
+    (RcuReclaimPermit, ViewSeen),
+> for PendingRcuDrop<P> {
     open spec fn call_requires(&self, proof: (RcuReclaimPermit, ViewSeen)) -> bool {
         let (permit, view) = proof;
         &&& self.inv() && permit.inv()
@@ -1023,7 +1021,11 @@ impl<P: NonNullPtr + Send> RawCallbackContextWithProof<(RcuReclaimPermit, ViewSe
      */
     fn run(self, Tracked(proof): Tracked<(RcuReclaimPermit, ViewSeen)>) {
         let tracked (permit, view) = proof;
-        let ownership = self.reclaimer.reclaim(self.tracked_retired, Tracked(permit), Tracked(&view));
+        let ownership = self.reclaimer.reclaim(
+            self.tracked_retired,
+            Tracked(permit),
+            Tracked(&view),
+        );
         // SAFETY: reclaim recovered the exact, unique original permission only
         // after excluding every active physical lease for this allocation.
         // Rust drops this binding exactly once when the verified runner returns.
@@ -1128,7 +1130,11 @@ impl RcuCallbackWork {
     /* New explicit-context RCU API; the legacy implicit preemption and Drop path is not used.
      * Origin Rust: <none; new executable code>
      */
-    pub fn invoke(self, Tracked(permit): Tracked<RcuReclaimPermit>, Tracked(view): Tracked<ViewSeen>)
+    pub fn invoke(
+        self,
+        Tracked(permit): Tracked<RcuReclaimPermit>,
+        Tracked(view): Tracked<ViewSeen>,
+    )
         requires
             self.inv(),
             permit.inv(),

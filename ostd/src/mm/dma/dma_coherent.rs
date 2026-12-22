@@ -111,8 +111,13 @@ impl<M: AnyUFrameMeta + ?Sized> SimpleResourceInvariant<
 impl<M: AnyUFrameMeta + ?Sized + OwnerOf> DmaCoherent<M> {
     /// Creates a coherent DMA mapping backed by `segment`.
     ///
-    /// The `is_cache_coherent` argument specifies whether the target device can
-    /// access main memory in a CPU-cache-coherent way.
+    /// The `is_cache_coherent` argument specifies whether
+    /// the target device that the DMA mapping is prepared for
+    /// can access the main memory in a CPU cache coherent way
+    /// or not.
+    ///
+    /// The method fails if any part of the given `segment`
+    /// already belongs to a DMA mapping.
     #[verus_spec(r =>
         requires
             segment.inv(),
@@ -263,7 +268,6 @@ impl<M: AnyUFrameMeta + ?Sized + OwnerOf> DmaCoherent<M> {
         }
         proof {
             lemma_max_paddr_range();
-            lemma_paddr_to_vaddr_properties(this@.data.segment.start_paddr());
         }
 
         let vaddr = paddr_to_vaddr(this.segment.start_paddr());
@@ -310,7 +314,6 @@ impl<M: AnyUFrameMeta + ?Sized + OwnerOf> DmaCoherent<M> {
         }
         proof {
             lemma_max_paddr_range();
-            lemma_paddr_to_vaddr_properties(this@.data.segment.start_paddr());
         }
 
         let vaddr = paddr_to_vaddr(this.segment.start_paddr());
@@ -606,7 +609,7 @@ impl<M: AnyUFrameMeta + ?Sized + Send + Sync + OwnerOf> VmIo<
         new_writer_own: VmIoOwner,
         old_owner: DmaCoherentVmIoOwner<M>,
         new_owner: DmaCoherentVmIoOwner<M>,
-        r: core::result::Result<(), Error>,
+        r: Result<(), Error>,
     ) -> bool {
         &&& self.inv()
         &&& new_owner == old_owner
@@ -615,10 +618,9 @@ impl<M: AnyUFrameMeta + ?Sized + Send + Sync + OwnerOf> VmIo<
         &&& new_writer.wf(new_writer_own)
         &&& match r {
             Ok(_) => {
-                &&& new_writer.avail_spec() == 0
-                &&& new_writer.cursor.vaddr == old_writer.cursor.vaddr + old_writer.avail_spec()
-                &&& new_writer_own.range.start == old_writer_own.range.start
-                    + old_writer.avail_spec()
+                &&& new_writer.avail() == 0
+                &&& new_writer.cursor.vaddr == old_writer.cursor.vaddr + old_writer.avail()
+                &&& new_writer_own.range.start == old_writer_own.range.start + old_writer.avail()
             },
             Err(_) => {
                 &&& new_writer == old_writer
@@ -636,7 +638,7 @@ impl<M: AnyUFrameMeta + ?Sized + Send + Sync + OwnerOf> VmIo<
         new_reader_own: VmIoOwner,
         old_owner: DmaCoherentVmIoOwner<M>,
         new_owner: DmaCoherentVmIoOwner<M>,
-        r: core::result::Result<(), Error>,
+        r: Result<(), Error>,
     ) -> bool {
         &&& self.inv()
         &&& new_owner == old_owner
@@ -645,10 +647,9 @@ impl<M: AnyUFrameMeta + ?Sized + Send + Sync + OwnerOf> VmIo<
         &&& new_reader.wf(new_reader_own)
         &&& match r {
             Ok(_) => {
-                &&& new_reader.remain_spec() == 0
-                &&& new_reader.cursor.vaddr == old_reader.cursor.vaddr + old_reader.remain_spec()
-                &&& new_reader_own.range.start == old_reader_own.range.start
-                    + old_reader.remain_spec()
+                &&& new_reader.remain() == 0
+                &&& new_reader.cursor.vaddr == old_reader.cursor.vaddr + old_reader.remain()
+                &&& new_reader_own.range.start == old_reader_own.range.start + old_reader.remain()
             },
             Err(_) => {
                 &&& new_reader == old_reader
@@ -663,7 +664,7 @@ impl<M: AnyUFrameMeta + ?Sized + Send + Sync + OwnerOf> VmIo<
         writer: &mut VmWriter<'_>,
         Tracked(writer_own): Tracked<&mut VmIoOwner>,
         Tracked(owner): Tracked<&mut DmaCoherentVmIoOwner<M>>,
-    ) -> core::result::Result<(), Error> {
+    ) -> Result<(), Error> {
         proof {
             assert(Self::obeys_vmio_spec());
             assert(Self::obeys_vmio_read_requires());
@@ -690,7 +691,7 @@ impl<M: AnyUFrameMeta + ?Sized + Send + Sync + OwnerOf> VmIo<
         }
         if len == 0 {
             proof {
-                assert(writer.avail_spec() == 0);
+                assert(writer.avail() == 0);
             }
             return Ok(());
         }
@@ -702,7 +703,7 @@ impl<M: AnyUFrameMeta + ?Sized + Send + Sync + OwnerOf> VmIo<
             assert(reader_own.mem_view matches Some(VmIoMemView::ReadView(_)));
             assert(reader_own.read_view_initialized());
             assert(writer_own.mem_view matches Some(VmIoMemView::WriteView(_)));
-            assert(reader.remain_spec() >= len);
+            assert(reader.remain() >= len);
         }
 
         let copied = match reader.read_fallible(writer) {
@@ -728,7 +729,7 @@ impl<M: AnyUFrameMeta + ?Sized + Send + Sync + OwnerOf> VmIo<
         reader: &mut VmReader<'_>,
         Tracked(reader_own): Tracked<&mut VmIoOwner>,
         Tracked(owner): Tracked<&mut DmaCoherentVmIoOwner<M>>,
-    ) -> core::result::Result<(), Error> {
+    ) -> Result<(), Error> {
         proof {
             assert(Self::obeys_vmio_spec());
             assert(Self::obeys_vmio_write_requires());
@@ -755,7 +756,7 @@ impl<M: AnyUFrameMeta + ?Sized + Send + Sync + OwnerOf> VmIo<
         }
         if len == 0 {
             proof {
-                assert(reader.remain_spec() == 0);
+                assert(reader.remain() == 0);
             }
             return Ok(());
         }
@@ -763,7 +764,7 @@ impl<M: AnyUFrameMeta + ?Sized + Send + Sync + OwnerOf> VmIo<
         proof {
             writer_own.advance(offset);
 
-            assert(writer.avail_spec() >= len);
+            assert(writer.avail() >= len);
         }
         let copied = match writer.write_fallible(reader) {
             Ok(copied) => copied,
@@ -800,15 +801,12 @@ impl<M: AnyUFrameMeta + ?Sized + Send + Sync + OwnerOf> VmIoOnce for DmaCoherent
     }
 
     #[verifier::external_body]
-    fn read_once<T: PodOnce>(&self, offset: usize) -> core::result::Result<T, Error> {
+    fn read_once<T: PodOnce>(&self, offset: usize) -> Result<T, Error> {
         self.reader().skip(offset).read_once()
     }
 
     #[verifier::external_body]
-    fn write_once<T: PodOnce>(&self, offset: usize, new_val: &T) -> core::result::Result<
-        (),
-        Error,
-    > {
+    fn write_once<T: PodOnce>(&self, offset: usize, new_val: &T) -> Result<(), Error> {
         self.writer().skip(offset).write_once(new_val)
     }
 }

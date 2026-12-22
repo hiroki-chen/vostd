@@ -13,7 +13,7 @@ use vstd::{
         map::{GhostPersistentPointsTo, GhostPointsTo},
     },
 };
-use vstd_extra::resource::ghost_resource::excl::ExclusiveGhost;
+use vstd_extra::{SpecAccessors, resource::ghost_resource::excl::ExclusiveGhost};
 
 use crate::specs::task::cpu_local::CpuLocalAuth;
 
@@ -96,8 +96,11 @@ pub tracked struct CpuCoreOwnerHandle<L: CpuCoreLocalState> {
 /// `L` is deliberately generic instead of type-erased. A subsystem can define
 /// a tracked aggregate containing all CPU-local resources it needs and use that
 /// aggregate as the owner's payload.
+#[derive(SpecAccessors)]
 pub tracked struct CpuCoreOwner<L: CpuCoreLocalState> {
     handle: CpuCoreOwnerHandle<L>,
+    /// CPU-local resource aggregate permanently assigned to this core.
+    #[spec_accessor]
     locals: L,
 }
 
@@ -297,11 +300,6 @@ impl<L: CpuCoreLocalState> CpuCoreOwner<L> {
     /// Whether no task is currently associated with this core.
     pub open spec fn is_idle(&self) -> bool {
         self.current_task() is None
-    }
-
-    /// CPU-local resource aggregate permanently assigned to this core.
-    pub closed spec fn locals(&self) -> L {
-        self.locals
     }
 
     /// Ordered identities of the CPU-local resources assigned to this core.

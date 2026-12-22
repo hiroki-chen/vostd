@@ -1,4 +1,5 @@
 use vstd::{
+    laws_eq::obeys_concrete_eq,
     prelude::*,
     std_specs::cmp::{PartialOrdIs, PartialOrdSpec},
 };
@@ -6,6 +7,15 @@ use vstd::{
 use core::ops::{Range, RangeInclusive};
 
 verus! {
+
+/// Rust derives `PartialEq` for `Range` by comparing its start and end fields
+/// (Rust 1.100.0, `library/core/src/ops/range.rs`).
+pub axiom fn axiom_range_obeys_concrete_eq<T: PartialEq>()
+    requires
+        obeys_concrete_eq::<T>(),
+    ensures
+        obeys_concrete_eq::<Range<T>>(),
+;
 
 /// `Range::clone` clones each field via `Idx::clone`.
 pub assume_specification<Idx: Clone>[ Range::<Idx>::clone ](range: &Range<Idx>) -> (res: Range<Idx>)
@@ -24,11 +34,13 @@ pub assume_specification<Idx: PartialOrd<Idx>>[ Range::<Idx>::is_empty ](r: &Ran
 pub assume_specification<Idx>[ RangeInclusive::start ](r: &RangeInclusive<Idx>) -> (ret: &Idx)
     ensures
         *ret == r@.start,
+    no_unwind
 ;
 
 pub assume_specification<Idx>[ RangeInclusive::end ](r: &RangeInclusive<Idx>) -> (ret: &Idx)
     ensures
         *ret == r@.end,
+    no_unwind
 ;
 
 } // verus!

@@ -3,31 +3,24 @@
 use vstd::prelude::*;
 use vstd_extra::{array_ptr::*, ghost_tree::*, ownership::*};
 
-use crate::specs::mm::{
-    frame::meta_region_owners::MetaRegionOwners,
-    page_table::{
-        node::{Guards, entry_owners::EntryOwner},
-        page_table_coverage_end_spec,
-    },
-};
-
 use crate::mm::{
-    NR_ENTRIES, NR_LEVELS, PAGE_SIZE, Paddr, PagingConsts,
-    frame::meta::{MetaSlot, REF_COUNT_MAX, REF_COUNT_UNIQUE, REF_COUNT_UNUSED},
+    NR_LEVELS, PAGE_SIZE, Paddr, PagingConsts,
+    frame::meta::{MetaSlot, REF_COUNT_UNIQUE},
     page_table::*,
 };
 
-use core::{marker::PhantomData, mem::ManuallyDrop, ops::Range, sync::atomic::Ordering};
+use core::{marker::PhantomData, mem::ManuallyDrop, /* , ops::Range, sync::atomic::Ordering */};
 
 use align_ext::AlignExt;
 
 use crate::{
     mm::{
-        Vaddr, nr_subpage_per_huge, paddr_to_vaddr,
-        page_table::{
+        /* Vaddr, nr_subpage_per_huge, */
+        paddr_to_vaddr,
+        /* page_table::{
             ChildRef, PageTable, PageTableConfig, PageTableEntryTrait, PageTableGuard,
             PageTableNodeRef, PagingConstsTrait, PagingLevel, load_pte, page_size, pte_index,
-        },
+        }, */
     },
     task::atomic_mode::InAtomicMode,
 };
@@ -470,7 +463,6 @@ fn try_traverse_and_lock_subtree_root<'rcu, C: PageTableConfig>(
         let tracked node_owner = cont.entry_own.tracked_borrow_node();
         #[verus_spec(with
             Tracked(regions.tracked_borrow_slot_owner(cur_pt_addr).metadata_perm.tracked_borrow()),
-            Tracked(&()),
             Ghost(node_owner.meta_own.stray.id())
         )]
         let stray = pt_guard.stray_mut();
@@ -546,7 +538,6 @@ fn try_traverse_and_lock_subtree_root<'rcu, C: PageTableConfig>(
     let tracked node_owner = cont.entry_own.tracked_borrow_node();
     #[verus_spec(with
         Tracked(regions.tracked_borrow_slot_owner(cur_pt_addr).metadata_perm.tracked_borrow()),
-        Tracked(&()),
         Ghost(node_owner.meta_own.stray.id())
     )]
     let stray = pt_guard.stray_mut();
@@ -776,7 +767,7 @@ pub unsafe fn dfs_mark_stray_and_unlock<'a, 'rcu, C: PageTableConfig>(
 }
 
 /// Spec-level ceiling division: `ceil(x / d)` for non-negative `x` and positive `d`.
-pub open spec fn ceil_div(x: int, d: int) -> int
+pub(crate) open spec fn ceil_div(x: int, d: int) -> int
     recommends
         d > 0,
         x >= 0,
@@ -784,7 +775,7 @@ pub open spec fn ceil_div(x: int, d: int) -> int
     (x + d - 1) / d
 }
 
-pub open spec fn idx_range_spec<C: PagingConstsTrait>(
+pub(crate) open spec fn idx_range_spec<C: PagingConstsTrait>(
     cur_node_level: PagingLevel,
     cur_node_va: Vaddr,
     va_start: Vaddr,

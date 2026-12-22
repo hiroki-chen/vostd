@@ -20,7 +20,7 @@ pub struct ArrayPtr<V, const N: usize> {
 #[verifier::external_body]
 #[verifier::accept_recursive_types(V)]
 pub tracked struct PointsToArray<V, const N: usize> {
-    phantom: core::marker::PhantomData<[V; N]>,
+    phantom: PhantomData<[V; N]>,
     no_copy: NoCopy,
 }
 
@@ -168,19 +168,30 @@ impl<V, const N: usize> PointsToArray<V, N> {
     }
 
     #[verifier::external_body]
-    pub proof fn is_disjoint<S, const M: usize>(&self, other: &PointsToArray<S, M>)
+    pub proof fn is_disjoint<S, const M: usize>(
+        tracked &mut self,
+        tracked other: &PointsToArray<S, M>,
+    )
+        requires
+            layout::size_of::<[V; N]>() != 0,
+            layout::size_of::<[S; M]>() != 0,
         ensures
-            self.ptr() as int + layout::size_of::<[V; N]>() <= other.ptr() as int
-                || other.ptr() as int + layout::size_of::<[S; M]>() <= self.ptr() as int,
+            *old(self) == *final(self),
+            final(self).ptr() as int + layout::size_of::<[V; N]>() <= other.ptr() as int
+                || other.ptr() as int + layout::size_of::<[S; M]>() <= final(self).ptr() as int,
     {
         unimplemented!();
     }
 
     #[verifier::external_body]
-    pub proof fn is_disjoint_ptr<S>(&self, other: &raw_ptr::PointsTo<S>)
+    pub proof fn is_disjoint_ptr<S>(tracked &mut self, tracked other: &raw_ptr::PointsTo<S>)
+        requires
+            layout::size_of::<[V; N]>() != 0,
+            layout::size_of::<S>() != 0,
         ensures
-            self.ptr() as int + layout::size_of::<[V; N]>() <= other.ptr() as int
-                || other.ptr() as int + layout::size_of::<S>() <= self.ptr() as int,
+            *old(self) == *final(self),
+            final(self).ptr() as int + layout::size_of::<[V; N]>() <= other.ptr() as int
+                || other.ptr() as int + layout::size_of::<S>() <= final(self).ptr() as int,
     {
         unimplemented!();
     }
@@ -458,20 +469,25 @@ impl<V, const N: usize> PointsTo<V, N> {
         self.points_to.leak_contents(index);
     }
 
-    pub proof fn is_disjoint<S, const M: usize>(&self, other: &PointsTo<S, M>)
-        ensures
-            self.addr() + layout::size_of::<[V; N]>() <= other.addr() || other.addr()
-                + layout::size_of::<[S; M]>() <= self.addr(),
-    {
-        self.points_to.is_disjoint(&other.points_to)
-    }
-
-    pub proof fn is_distinct<S, const M: usize>(&self, other: &PointsTo<S, M>)
+    pub proof fn is_disjoint<S, const M: usize>(tracked &mut self, tracked other: &PointsTo<S, M>)
         requires
             layout::size_of::<[V; N]>() != 0,
             layout::size_of::<[S; M]>() != 0,
         ensures
-            self.addr() != other.addr(),
+            *old(self) == *final(self),
+            final(self).addr() + layout::size_of::<[V; N]>() <= other.addr() || other.addr()
+                + layout::size_of::<[S; M]>() <= final(self).addr(),
+    {
+        self.points_to.is_disjoint(&other.points_to)
+    }
+
+    pub proof fn is_distinct<S, const M: usize>(tracked &mut self, tracked other: &PointsTo<S, M>)
+        requires
+            layout::size_of::<[V; N]>() != 0,
+            layout::size_of::<[S; M]>() != 0,
+        ensures
+            *old(self) == *final(self),
+            final(self).addr() != other.addr(),
     {
         self.points_to.is_disjoint(&other.points_to);
     }
@@ -522,12 +538,10 @@ impl<V, const N: usize> ArrayPtr<V, N> {
             perm.is_pptr(*self),
             self.index < N,
         ensures
-            res.addr() == self.addr.wrapping_add(
-                self.index.wrapping_mul(core::mem::size_of::<V>()),
-            ),
+            res.addr() == self.addr.wrapping_add(self.index.wrapping_mul(size_of::<V>())),
     {
         raw_ptr::with_exposed_provenance(
-            self.addr.wrapping_add(self.index.wrapping_mul(core::mem::size_of::<V>())),
+            self.addr.wrapping_add(self.index.wrapping_mul(size_of::<V>())),
             Tracked(perm.exposed),
         )
     }
@@ -614,10 +628,10 @@ impl<V, const N: usize> ArrayPtr<V, N> {
             perm.is_pptr(self),
             perm.is_uninit_all(),
     {
-        if core::mem::size_of::<[V; N]>() == 0 {
+        if size_of::<[V; N]>() == 0 {
             return;
         }
-        assert(core::mem::size_of::<[V; N]>() > 0);
+        assert(size_of::<[V; N]>() > 0);
         let ptr: *mut u8 = raw_ptr::with_exposed_provenance(self.addr, Tracked(perm.exposed));
         let tracked PointsTo { points_to, dealloc: dea, exposed } = perm;
 
@@ -634,8 +648,8 @@ impl<V, const N: usize> ArrayPtr<V, N> {
 
         raw_ptr::deallocate(
             ptr,
-            core::mem::size_of::<[V; N]>(),
-            core::mem::align_of::<[V; N]>(),
+            size_of::<[V; N]>(),
+            align_of::<[V; N]>(),
             Tracked(perm_raw),
             Tracked(dea.tracked_unwrap()),
         );

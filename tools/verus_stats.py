@@ -20,6 +20,7 @@ import json
 import os
 import subprocess
 import sys
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -99,10 +100,11 @@ def is_unplanned_module(group: str, child: str) -> bool:
 # trusted away (external_body), excluding trait impls without bodies and
 # auto-derived impl items.
 
+# `when_used_as_spec` redirects calls in specifications and leaves the
+# annotated function executable.
 SPEC_ONLY_ATTRS = (
     "#[verus::internal(spec)]",
     "#[verus::internal(proof)]",
-    "#[verifier::when_used_as_spec(",
 )
 TRUSTED_ATTRS = {"#[verifier::external_body]"}
 TRAIT_IMPL_NO_BODY_ATTRS = {"#[attr = Inline(Hint)]"}
@@ -140,7 +142,10 @@ def is_trait_impl_without_body(item: dict[str, Any]) -> bool:
 
 
 def is_automatically_derived_impl(item: dict[str, Any]) -> bool:
-    return "automatically_derived" in item.get("attrs", [])
+    return any(
+        attr in {"automatically_derived", "#[automatically_derived]"}
+        for attr in item_attr_strings(item)
+    )
 
 
 def trim_source_path(filename: str) -> str:
@@ -168,8 +173,10 @@ def api_group(filename: str) -> str:
     return (Path(filename).parent.as_posix() or ".")
 
 
-def collect_verified_apis(doc_json_path: Path) -> tuple[int, list[dict[str, str]]]:
-    """Verified APIs in a rustdoc JSON tree (``dv doc --json-output``).
+def collect_verified_apis(
+    doc_json_path: Path, *, mainline: bool = False,
+) -> tuple[int, list[dict[str, str]]]:
+    """Collect APIs from Verusdoc or the native mainline rustdoc JSON.
 
     Returns the count plus one entry per API (qualified name, source group,
     location, documentation path) for the site's list view.
@@ -201,7 +208,10 @@ def collect_verified_apis(doc_json_path: Path) -> tuple[int, list[dict[str, str]
                 visit_module(str(child_id), child_path)
 
     root_id = str(payload.get("root", ""))
-    visit_module(root_id, [index.get(root_id, {}).get("name") or "ostd"])
+    root = index.get(root_id, {})
+    crate_name = root.get("name") or "ostd"
+    crate_id = root.get("crate_id")
+    visit_module(root_id, [crate_name])
 
     def doc_path(item_id: str) -> str | None:
         summary = paths.get(str(item_id), {})
@@ -254,6 +264,9 @@ def collect_verified_apis(doc_json_path: Path) -> tuple[int, list[dict[str, str]
 
     entries: list[dict[str, str]] = []
     for item in index.values():
+        # Rustdoc includes blanket impl methods defined in dependencies such as core.
+        if item.get("crate_id") != crate_id:
+            continue
         name = item.get("name")
         if name is None:
             continue
@@ -269,7 +282,9 @@ def collect_verified_apis(doc_json_path: Path) -> tuple[int, list[dict[str, str]
             continue
         if not_exec_code(item) or not_verified(item):
             continue
-        if is_trait_impl_without_body(item):
+        # Native rustdoc uses Inline(Hint) for ordinary #[inline] methods.
+        # Its has_body field above identifies declarations without bodies.
+        if not mainline and is_trait_impl_without_body(item):
             continue
 
         item_id = str(item.get("id"))
@@ -280,10 +295,12 @@ def collect_verified_apis(doc_json_path: Path) -> tuple[int, list[dict[str, str]
         url = doc_path(item_id)
         if item_id in owner_docs:
             url = f"{owner_docs[item_id]}#method.{name}"
-        # Foreign-type impls have no local type page. Link to the exact body in
-        # Verusdoc's source view instead of a nonexistent alloc/core HTML page.
-        if not url or not url.startswith(f"{index.get(root_id, {}).get('name') or 'ostd'}/"):
-            source = trim_source_path(span.get("filename", ""))
+        source = trim_source_path(span.get("filename", ""))
+        # Some rustdoc versions emit crate-relative spans.
+        if source.startswith("src/") and crate_name == "ostd":
+            source = f"ostd/{source}"
+        # Link foreign-type impls to their bodies in the Verusdoc source view.
+        if not url or not url.startswith(f"{crate_name}/"):
             if source.startswith("ostd/src/"):
                 start = span.get("begin", [0])[0]
                 end = span.get("end", [start])[0]
@@ -292,13 +309,31 @@ def collect_verified_apis(doc_json_path: Path) -> tuple[int, list[dict[str, str]
             {
                 **({"doc_path": url} if url else {}),
                 "name": qualified,
-                "group": api_group(span.get("filename", "")),
-                "location": f'{trim_source_path(span.get("filename", ""))}:'
+                "group": api_group(source),
+                "location": f'{source}:'
                 f'{span.get("begin", [0, 0])[0]}:{span.get("begin", [0, 0])[1]}',
             }
         )
     entries.sort(key=lambda e: (e["location"], e["name"]))
     return len(entries), entries
+
+
+def unmatched_api_indices(
+    entries: list[dict[str, str]], baseline: list[dict[str, str]],
+) -> list[int]:
+    def key(entry: dict[str, str]) -> tuple[str, str]:
+        # Line numbers shift as specifications and proofs are added.
+        return entry["location"].rsplit(":", 2)[0], entry["name"]
+
+    remaining = Counter(map(key, baseline))
+    unmatched = []
+    for index, entry in enumerate(entries):
+        identity = key(entry)
+        if remaining[identity]:
+            remaining[identity] -= 1
+        else:
+            unmatched.append(index)
+    return unmatched
 
 
 def run_line_count_file(
@@ -653,6 +688,7 @@ def write_snapshot(
     specs: tuple[int, int, int] | None = None,
     verified_apis: int | None = None,
     api_entries: list[dict[str, str]] | None = None,
+    mainline_apis: list[dict[str, str]] | None = None,
 ) -> None:
     totals = totals_of(modules)
     totals_dict = totals.as_dict()
@@ -664,6 +700,8 @@ def write_snapshot(
         totals_dict["proof_all"] = totals.proof + proof
     if verified_apis is not None:
         totals_dict["verified_apis"] = verified_apis
+    if mainline_apis is not None:
+        totals_dict["total_apis"] = len(mainline_apis)
     snapshot = {
         "date": date,
         "sha": sha,
@@ -678,6 +716,13 @@ def write_snapshot(
     }
     if api_entries is not None:
         snapshot["verified_apis_list"] = api_entries
+        if mainline_apis is not None:
+            unmatched = unmatched_api_indices(mainline_apis, api_entries)
+            totals_dict["verified_mainline_apis"] = len(mainline_apis) - len(unmatched)
+            snapshot["unverified_apis_list"] = [mainline_apis[i] for i in unmatched]
+            snapshot["verified_apis_unmatched_indices"] = unmatched_api_indices(
+                api_entries, mainline_apis,
+            )
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(snapshot, indent=2) + "\n", encoding="utf-8")
     print(f"Snapshot: {output}")
@@ -751,10 +796,15 @@ def cmd_snapshot(args: argparse.Namespace) -> int:
             print(f"warning: rustdoc JSON not found, skipping API count: {doc_json}",
                   file=sys.stderr)
 
+    mainline_apis = None
+    if args.mainline_doc_json:
+        total, mainline_apis = collect_verified_apis(args.mainline_doc_json, mainline=True)
+        print(f"Mainline APIs: {total:,}")
+
     sha = args.sha or git_output(REPO_ROOT, "rev-parse", "HEAD")
     date = args.date or git_output(REPO_ROOT, "show", "-s", "--format=%cI", sha) or ""
     write_snapshot(modules, args.output, sha, date, args.mainline_sha, specs,
-                   verified_apis, api_entries)
+                   verified_apis, api_entries, mainline_apis)
     print_report(modules, warnings)
     return 0
 
@@ -821,8 +871,9 @@ def cmd_record(args: argparse.Namespace) -> int:
         "spec": totals.get("spec_all", totals["spec"]),
         "proof": totals.get("proof_all", totals["proof"]),
     }
-    if "verified_apis" in totals:
-        point["verified_apis"] = totals["verified_apis"]
+    for key in ("verified_apis", "verified_mainline_apis"):
+        if key in totals:
+            point[key] = totals[key]
     for existing in points:
         if existing.get("sha") == point["sha"]:
             existing.update(point)  # reruns refresh the same commit
@@ -880,6 +931,10 @@ def parse_args() -> argparse.ArgumentParser:
         "counted into totals.verified_apis",
     )
     snapshot.add_argument("--mainline-sha", help="commit the mainline checkout is at")
+    snapshot.add_argument(
+        "--mainline-doc-json", type=Path,
+        help="mainline rustdoc JSON used as the API coverage baseline",
+    )
     snapshot.add_argument("--arch", help="keep only one arch platform, e.g. x86")
     snapshot.add_argument(
         "--exclude",

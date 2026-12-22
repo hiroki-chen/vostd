@@ -1,4 +1,4 @@
-use vstd::{pervasive::proof_from_false, prelude::*};
+use vstd::prelude::*;
 use vstd_extra::ownership::*;
 
 use crate::specs::{
@@ -6,11 +6,7 @@ use crate::specs::{
     mm::{
         frame::meta_region_owners::MetaRegionOwners,
         io::{VmIoMemView, VmIoOwner},
-        page_table::{
-            cursor::{CursorView, owners::CursorOwner},
-            node::entry_owners::EntryOwner,
-            *,
-        },
+        page_table::{cursor::owners::CursorOwner, *},
         virt_mem::MemView,
     },
 };
@@ -671,7 +667,7 @@ impl<'a> VmSpaceOwner {
 impl VmSpace {
     pub open spec fn reader_success_cond(self, vaddr: Vaddr, len: usize) -> bool {
         &&& vaddr != 0 && len > 0 && vaddr + len <= MAX_USERSPACE_VADDR
-        &&& current_page_table_paddr() == self.pt.root_paddr_spec()
+        &&& current_page_table_paddr() == self.pt.root_paddr()
     }
 
     pub open spec fn writer_requires(
@@ -685,7 +681,7 @@ impl VmSpace {
 
     pub open spec fn writer_success_cond(self, vaddr: Vaddr, len: usize) -> bool {
         &&& vaddr != 0 && len > 0 && vaddr + len <= MAX_USERSPACE_VADDR
-        &&& current_page_table_paddr() == self.pt.root_paddr_spec()
+        &&& current_page_table_paddr() == self.pt.root_paddr()
     }
 }
 

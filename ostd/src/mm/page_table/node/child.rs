@@ -8,7 +8,6 @@ use crate::specs::{
     mm::frame::{
         frame_specs::FrameRawPerms,
         mapping::{group_page_meta, meta_to_index},
-        meta_region_owners::MetaRegionOwners,
     },
     *,
 };
@@ -20,11 +19,11 @@ use crate::mm::{
 
 use core::mem::ManuallyDrop;
 
-use super::{PageTableEntryTrait, PageTableNode, PageTableNodeRef};
-use crate::{
-    mm::{Paddr, PagingLevel, page_prop::PageProperty, page_table::PageTableConfig},
-    // sync::RcuDrop,
-};
+// use super::{PageTableEntryTrait, PageTableNode, PageTableNodeRef};
+// use crate::{
+//     mm::{Paddr, PagingLevel, page_prop::PageProperty, page_table::PageTableConfig},
+//     sync::RcuDrop,
+// };
 
 verus! {
 
@@ -69,7 +68,7 @@ impl<C: PageTableConfig> Child<C> {
             final(owner).inv(),
             final(owner).match_pte(res, final(owner).parent_level),
             *final(owner) == old(owner).into_pte_owner_spec(self),
-            old(owner).is_node() ==> res == C::E::new_pt_spec(
+            old(owner).is_node() ==> res == C::E::new_pt(
                 meta_to_frame(old(owner).node().slot_vaddr()),
             ),
     )]

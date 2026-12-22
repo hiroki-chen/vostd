@@ -675,7 +675,11 @@ impl CpuRcuParticipant {
         assert(known_retired.records() == merged_records);
         lemma_choose_singleton_report(report);
         (
-            CpuRcuParticipant { resource: participant_resource, known_retired, released: report_view },
+            CpuRcuParticipant {
+                resource: participant_resource,
+                known_retired,
+                released: report_view,
+            },
             CpuRcuClosedGeneration {
                 resource: closed_resource,
                 known_retired: closed_known_retired,

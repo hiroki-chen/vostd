@@ -6,9 +6,8 @@ use vstd::{
         pcell::{self, *},
     },
     prelude::*,
-    std_specs::fmt::{DebugSpec, DebugSpecImpl},
 };
-use vstd_extra::{objective::MaybeObjective, prelude::*, resource::ghost_resource::excl::*};
+use vstd_extra::{prelude::*, resource::ghost_resource::excl::*};
 
 use super::WaitQueue;
 use alloc::sync::Arc;
@@ -21,26 +20,40 @@ use core::{
 
 verus! {
 
+/// The cell permission held by the lock atomic while the mutex is unlocked.
+tracked struct MutexPerm<T> {
+    perm: Option<PointsTo<T>>,
+}
+
+// TRUSTED (irc11): this resource holds non-atomic memory permissions, which
+// iRC11 treats as subjective (not `Objective`). The claim relies on the lock's
+// SC atomic ordering to synchronize them, but SC atomics model no views.
+// TODO: port the lock to `atomic_weak` with view-carrying hand-offs.
+#[cfg(feature = "irc11")]
+unsafe impl<T> vstd::thread_view::Objective for MutexPerm<T> {
+
+}
+
 struct_with_invariants! {
 
 /// A mutex with waitqueue.
-pub struct Mutex<T: MaybeObjective  /* : ?Sized */ > {
-    lock: AtomicBool<_, Option<PointsTo<T>>, _>,
+pub struct Mutex<T  /* : ?Sized */ > {
+    lock: AtomicBool<_, MutexPerm<T>, _>,
     queue: WaitQueue,
     // val: UnsafeCell<T>,
     val: PCell<T>,
 }
 
 closed spec fn wf(self) -> bool {
-    invariant on lock with (val) is (v: bool, g: Option<PointsTo<T>>) {
-        let active_guard = g is None;
+    invariant on lock with (val) is (v: bool, g: MutexPerm<T>) {
+        let active_guard = g.perm is None;
         &&& v <==> active_guard
-        &&& g is Some ==> g->0.id() == val.id()
+        &&& g.perm is Some ==> g.perm->0.id() == val.id()
     }
 }
 }
 
-impl<T: MaybeObjective> Mutex<T> {
+impl<T> Mutex<T> {
     pub closed spec fn cell_id(self) -> cell::CellId {
         self.val.id()
     }
@@ -54,11 +67,7 @@ impl<T: MaybeObjective> Mutex<T> {
     pub const fn new(val: T) -> Self {
         let (val, Tracked(perm)) = PCell::new(val);
         Self {
-            lock: AtomicBool::new(
-                Ghost(val),
-                false,
-                Tracked(Some(perm)),
-            ),
+            lock: AtomicBool::new(Ghost(val), false, Tracked(MutexPerm { perm: Some(perm) })),
             queue: WaitQueue::new(),
             val: val,
         }
@@ -66,7 +75,7 @@ impl<T: MaybeObjective> Mutex<T> {
 }
 
 #[verus_verify]
-impl<T: MaybeObjective  /* : ?Sized */ > Mutex<T> {
+impl<T  /* : ?Sized */ > Mutex<T> {
     /// Acquires the mutex.
     ///
     /// This method runs in a block way until the mutex can be acquired.
@@ -111,7 +120,6 @@ impl<T: MaybeObjective  /* : ?Sized */ > Mutex<T> {
     pub fn get_mut(&mut self) -> &mut T {
         self.val.get_mut()
     } */
-
     /// Releases the mutex and wake up one thread which is blocked on this mutex.
     ///
     /// # Safety
@@ -123,8 +131,7 @@ impl<T: MaybeObjective  /* : ?Sized */ > Mutex<T> {
         requires
             perm.id() == self.cell_id(),
     )]
-    unsafe fn unlock(&self)
-    {
+    unsafe fn unlock(&self) {
         // SAFETY: The safety is upheld by the caller.
         unsafe {
             proof_with!(Tracked(perm));
@@ -153,7 +160,7 @@ impl<T: MaybeObjective  /* : ?Sized */ > Mutex<T> {
             returning res;
             ghost perms => {
                 if res is Ok {
-                    let tracked perm = perms.tracked_take();
+                    let tracked perm = perms.perm.tracked_take();
                     locked_state = Some(perm);
                 }
             }
@@ -169,15 +176,14 @@ impl<T: MaybeObjective  /* : ?Sized */ > Mutex<T> {
         requires
             perm.id() == self.cell_id(),
     )]
-    unsafe fn release_lock(&self)
-    {
+    unsafe fn release_lock(&self) {
         proof! {
             use_type_invariant(self);
         }
         atomic_with_ghost! {
             self.lock => store(false);
             ghost perms => {
-                perms = Some(perm);
+                perms = MutexPerm { perm: Some(perm) };
             }
         }
     }
@@ -189,22 +195,28 @@ impl<T: MaybeObjective  /* : ?Sized */ > Mutex<T> {
         fmt::Debug::fmt(&self.val, f)
     }
 } */
+
 #[verifier::external]
-unsafe impl<T: MaybeObjective + /*?Sized + */Send> Send for Mutex<T> {}
+unsafe impl<T:   /*?Sized + */ Send> Send for Mutex<T> {
+
+}
+
 #[verifier::external]
-unsafe impl<T: MaybeObjective + /*?Sized + */Send> Sync for Mutex<T> {}
+unsafe impl<T:   /*?Sized + */ Send> Sync for Mutex<T> {
+
+}
 
 /// A guard that provides exclusive access to the data protected by a [`Mutex`].
 #[verifier::reject_recursive_types(T)]
 #[clippy::has_significant_drop]
 #[must_use]
 #[verus_verify]
-pub struct MutexGuard<'a, T: MaybeObjective  /* : ?Sized */ > {
+pub struct MutexGuard<'a, T  /* : ?Sized */ > {
     mutex: &'a Mutex<T>,
     tracked_perm: Tracked<PointsTo<T>>,
 }
 
-impl<'a, T: MaybeObjective  /* : ?Sized */ > MutexGuard<'a, T> {
+impl<'a, T  /* : ?Sized */ > MutexGuard<'a, T> {
     #[verifier::type_invariant]
     closed spec fn type_inv(self) -> bool {
         self.tracked_perm@.id() == self.mutex.cell_id()
@@ -226,7 +238,7 @@ impl<'a, T: MaybeObjective  /* : ?Sized */ > MutexGuard<'a, T> {
 }
 
 #[verus_verify]
-impl<'a, T: MaybeObjective  /* : ?Sized */ > MutexGuard<'a, T> {
+impl<'a, T  /* : ?Sized */ > MutexGuard<'a, T> {
     /// # Safety
     ///
     /// The caller must ensure that the given reference of [`Mutex`] lock has been successfully acquired
@@ -239,14 +251,13 @@ impl<'a, T: MaybeObjective  /* : ?Sized */ > MutexGuard<'a, T> {
         ensures
             ret.rel_mutex(*mutex),
     )]
-    unsafe fn new(mutex: &'a Mutex<T>) -> (r: MutexGuard<'a, T>)
-    {
+    unsafe fn new(mutex: &'a Mutex<T>) -> (r: MutexGuard<'a, T>) {
         MutexGuard { mutex, tracked_perm: Tracked(perm) }
     }
 }
 
 #[verus_verify]
-impl<T: MaybeObjective/* : ?Sized */> Deref for MutexGuard<'_, T> {
+impl<T  /* : ?Sized */ > Deref for MutexGuard<'_, T> {
     type Target = T;
 
     #[verus_spec(returns self.view())]
@@ -260,14 +271,13 @@ impl<T: MaybeObjective/* : ?Sized */> Deref for MutexGuard<'_, T> {
 }
 
 #[verus_verify]
-impl<T: MaybeObjective/* : ?Sized */> DerefMut for MutexGuard<'_, T> {
+impl<T  /* : ?Sized */ > DerefMut for MutexGuard<'_, T> {
     #[verus_spec(ret =>
         ensures
             final(self).view() == *final(ret),
             old(self).view() == *ret,
     )]
-    fn deref_mut(&mut self) -> &mut Self::Target
-    {
+    fn deref_mut(&mut self) -> &mut Self::Target {
         proof!{
             use_type_invariant(&*self);
         }
@@ -284,7 +294,7 @@ impl<T: MaybeObjective/* : ?Sized */> DerefMut for MutexGuard<'_, T> {
     }
 } */
 
-impl<T: MaybeObjective /* ?Sized*/ > MutexGuard<'_, T> {
+impl<T  /* ?Sized*/ > MutexGuard<'_, T> {
     /// VERUS LIMITATION: We implement `drop` and call it manually because Verus's support for `Drop` is incomplete for now.
     #[verus_spec]
     pub fn drop(self) {
@@ -297,25 +307,23 @@ impl<T: MaybeObjective /* ?Sized*/ > MutexGuard<'_, T> {
     }
 }
 
-impl<T: MaybeObjective + fmt::Debug> DebugSpecImpl for MutexGuard<'_, T> {
-    open spec fn fmt_req(&self, f: &fmt::Formatter<'_>) -> bool {
-        self.view().fmt_req(f)
-    }
-}
-
-impl<T: MaybeObjective + /*?Sized + */fmt::Debug> fmt::Debug for MutexGuard<'_, T> {
+impl<T:   /*?Sized + */ fmt::Debug> fmt::Debug for MutexGuard<'_, T> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         fmt::Debug::fmt(&**self, f)
     }
 }
 
-impl<T: MaybeObjective  /* : ?Sized */ > !Send for MutexGuard<'_, T> {}
+impl<T  /* : ?Sized */ > !Send for MutexGuard<'_, T> {
+
+}
 
 #[verifier::external]
-unsafe impl<T: MaybeObjective + /*?Sized +*/ Sync> Sync for MutexGuard<'_, T> {}
+unsafe impl<T:   /*?Sized +*/ Sync> Sync for MutexGuard<'_, T> {
+
+}
 
 #[verus_verify]
-impl<'a, T: MaybeObjective  /* : ?Sized */ > MutexGuard<'a, T> {
+impl<'a, T  /* : ?Sized */ > MutexGuard<'a, T> {
     /// Returns the [`Mutex`] associated with this guard.
     #[verus_spec(ret =>
         ensures
@@ -327,7 +335,6 @@ impl<'a, T: MaybeObjective  /* : ?Sized */ > MutexGuard<'a, T> {
 }
 
 } // verus!
-
 /* #[cfg(ktest)] */
 mod test {
     use vstd::invariant::AtomicInvariant;
@@ -353,7 +360,7 @@ mod test {
                 patomic,
                 atomic_inv: verus_exec_expr! {
                     Tracked(AtomicInvariant::new(
-                        (val, patomic.id()), (lock_perm.get(), Some(perm.get())), 0,
+                        (val, patomic.id()), (lock_perm.get(), MutexPerm { perm: Some(perm.get()) }), 0,
                     ))
                 },
             },
@@ -374,7 +381,7 @@ mod test {
             lock.lock => load();
             returning locked;
             ghost perms => {
-                if let Some(perm) = &mut perms {
+                if let Some(perm) = &mut perms.perm {
                     perm.is_exclusive(guard1.tracked_perm.borrow());
                 }
             }
@@ -400,7 +407,7 @@ mod test {
             lock.lock => load();
             returning locked;
             ghost perms => {
-                if let Some(perm) = &mut perms {
+                if let Some(perm) = &mut perms.perm {
                     perm.is_exclusive(guard1.tracked_perm.borrow());
                 }
             }

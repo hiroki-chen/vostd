@@ -806,7 +806,6 @@ fn contains_cpu(cpus: &Vec<CpuId>, cpu: CpuId) -> bool
 }
 
 } // verus!
-
 // Compile-time check backing the `Objective` impl for `MonitorState`.
 #[allow(dead_code)]
 fn monitor_state_fields_are_objective() {

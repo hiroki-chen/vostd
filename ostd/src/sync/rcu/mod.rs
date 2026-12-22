@@ -10,7 +10,6 @@ use vstd::thread_view::Objective;
 use vstd::{
     atomic_ghost::AtomicPtr,
     atomic_with_ghost,
-    map::Map,
     modes::tracked_static_ref,
     prelude::*,
     resource::{
@@ -57,7 +56,7 @@ pub mod weak_root;
 
 verus! {
 
-broadcast use vstd_extra::external::nonnull::group_nonull_axioms;
+broadcast use group_nonull_axioms;
 
 /// Read permissions for one published object.
 ///
@@ -269,6 +268,10 @@ impl<P: NonNullPtr> RcuPtrGhost<P> {
 
 // This authority contains allocation ownership and bookkeeping only. Raw
 // addresses do not carry the pointee's subjective weak-memory observations.
+// TRUSTED (irc11): this resource holds non-atomic memory permissions, which
+// iRC11 treats as subjective (not `Objective`). The claim assumes that every
+// hand-off of it is synchronized outside the model (SC atomics carry no views).
+// TODO: carry these permissions with views (`ViewAt`) or through `atomic_weak`.
 #[cfg(feature = "irc11")]
 unsafe impl<P: NonNullPtr> Objective for RcuPtrGhost<P> {
 
@@ -429,7 +432,7 @@ unsafe impl<P: NonNullPtr> Sync for RcuInner<P> where P: Send + Sync {
 
 impl<P: NonNullPtr> RcuInner<P> {
     /// Whether the contained pointer can be null. Used to distinguish `Rcu` and `RcuOption`.
-    pub closed spec fn is_nullable(self) -> bool {
+    pub(crate) closed spec fn is_nullable(self) -> bool {
         self.ghost_nullable@
     }
 
@@ -518,7 +521,7 @@ impl<P: NonNullPtr + Send> RcuInner<P> {
             let ptr = ptr.as_ptr();
             (ptr, Tracked(Some(perm)))
         } else {
-            (core::ptr::null_mut(), Tracked(None))
+            (core::ptr::null_mut(), Tracked::<Option<P::Permission>>(None))
         };
 
         proof {
@@ -731,7 +734,7 @@ impl<'a, P: NonNullPtr + Send> RcuReadGuardInner<'a, P> {
             let (ptr, Tracked(perm)) = <P as NonNullPtr>::into_raw(new_ptr);
             (ptr.as_ptr(), Tracked(Some(perm)))
         } else {
-            (core::ptr::null_mut(), Tracked(None))
+            (core::ptr::null_mut(), Tracked::<Option<P::Permission>>(None))
         };
         let res =
             atomic_with_ghost! {

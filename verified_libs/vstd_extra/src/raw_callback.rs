@@ -24,17 +24,25 @@ verus! {
 /// `Objective`: a queued callback may run on another thread, so it must not
 /// carry thread-subjective ghost state such as a `ViewSeen`.
 #[cfg(feature = "irc11")]
-pub trait RawCallbackCapture: Send + 'static + vstd::thread_view::Objective {}
+pub trait RawCallbackCapture: Send + 'static + vstd::thread_view::Objective {
+
+}
 
 #[cfg(feature = "irc11")]
-impl<C: Send + 'static + vstd::thread_view::Objective> RawCallbackCapture for C {}
+impl<C: Send + 'static + vstd::thread_view::Objective> RawCallbackCapture for C {
+
+}
 
 /// Bounds every erased capture.
 #[cfg(not(feature = "irc11"))]
-pub trait RawCallbackCapture: Send + 'static {}
+pub trait RawCallbackCapture: Send + 'static {
+
+}
 
 #[cfg(not(feature = "irc11"))]
-impl<C: Send + 'static> RawCallbackCapture for C {}
+impl<C: Send + 'static> RawCallbackCapture for C {
+
+}
 
 /// Sized capture whose verified runner consumes an invocation certificate.
 pub trait RawCallbackContextWithProof<S>: RawCallbackCapture {

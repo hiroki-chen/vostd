@@ -113,6 +113,13 @@ impl<M: AnyUFrameMeta + ?Sized + OwnerOf, Dma: AsRef<DmaStream<M>>> Inv for DmaS
 #[verus_verify]
 impl<M: AnyUFrameMeta + ?Sized, Dma: AsRef<DmaStream<M>>> DmaStreamSlice<Dma, M> {
     /// Constructs a `DmaStreamSlice` from the [`DmaStream`].
+    ///
+    /// # Panics
+    ///
+    /// If the `offset` is greater than or equal to the length of the stream,
+    /// this method will panic.
+    /// If the `offset + len` is greater than the length of the stream,
+    /// this method will panic.
     #[verus_spec(returns
         (Self {
             stream,
@@ -181,7 +188,7 @@ impl<M: AnyUFrameMeta + ?Sized, Dma: AsRef<DmaStream<M>>> DmaStreamSlice<Dma, M>
             self.inv(),
             r is Ok ==> {
                 &&& r.unwrap().inv()
-                &&& r.unwrap().remain_spec() == self.len
+                &&& r.unwrap().remain() == self.len
                 &&& reader_perm@ is Some
                 &&& reader_perm@->0.inv()
                 &&& reader_perm@->0.is_kernel
@@ -215,7 +222,6 @@ impl<M: AnyUFrameMeta + ?Sized, Dma: AsRef<DmaStream<M>>> DmaStreamSlice<Dma, M>
                     }
                     proof {
                         lemma_max_paddr_range();
-                        lemma_paddr_to_vaddr_properties(inner@.data.segment.start_paddr());
                     }
 
                     let base_vaddr = paddr_to_vaddr(inner.segment.start_paddr());
@@ -265,7 +271,7 @@ impl<M: AnyUFrameMeta + ?Sized, Dma: AsRef<DmaStream<M>>> DmaStreamSlice<Dma, M>
             self.inv(),
             r is Ok ==> {
                 &&& r.unwrap().inv()
-                &&& r.unwrap().avail_spec() == self.len
+                &&& r.unwrap().avail() == self.len
                 &&& writer_perm@ is Some
                 &&& writer_perm@->0.inv()
                 &&& writer_perm@->0.is_kernel
@@ -298,7 +304,6 @@ impl<M: AnyUFrameMeta + ?Sized, Dma: AsRef<DmaStream<M>>> DmaStreamSlice<Dma, M>
                     }
                     proof {
                         lemma_max_paddr_range();
-                        lemma_paddr_to_vaddr_properties(inner@.data.segment.start_paddr());
                     }
 
                     let base_vaddr = paddr_to_vaddr(inner.segment.start_paddr());
@@ -346,7 +351,7 @@ impl<M: AnyUFrameMeta + ?Sized, Dma: AsRef<DmaStream<M>>> DmaStreamSlice<Dma, M>
 ///
 /// The caller must hold the invariant of the inner part to call any
 /// method that can read or write data from the DMA stream.
-pub struct DmaStreamVmIoOwner<M>(pub core::marker::PhantomData<M>);
+pub struct DmaStreamVmIoOwner<M>(pub PhantomData<M>);
 
 impl<M: AnyUFrameMeta + ?Sized> Inv for DmaStream<M> {
     open spec fn inv(self) -> bool {
@@ -369,8 +374,8 @@ pub struct DmaStreamInner<M: AnyUFrameMeta + ?Sized> {
 }
 
 /// The owner of the inner part of a [`DmaStream`].
-pub tracked struct DmaStreamInnerOwner<M: AnyUFrameMeta + ?Sized> {
-    pub _marker: core::marker::PhantomData<M>,
+pub(crate) tracked struct DmaStreamInnerOwner<M: AnyUFrameMeta + ?Sized> {
+    pub _marker: PhantomData<M>,
 }
 
 // This owner contains only PhantomData and carries no subjective memory permissions.
@@ -379,7 +384,7 @@ unsafe impl<M: AnyUFrameMeta + ?Sized> Objective for DmaStreamInnerOwner<M> {
 
 }
 
-pub ghost struct DmaStreamInnerInvariant;
+pub(crate) ghost struct DmaStreamInnerInvariant;
 
 pub type DmaStreanInnerAtomic<M> = AtomicDataWithOwner<DmaStreamInner<M>, DmaStreamInnerInvariant>;
 
@@ -440,7 +445,7 @@ impl<M: AnyUFrameMeta + ?Sized + OwnerOf> DmaStream<M> {
             },
         };
 
-        let tracked inner_owner = DmaStreamInnerOwner { _marker: core::marker::PhantomData::<M> };
+        let tracked inner_owner = DmaStreamInnerOwner { _marker: PhantomData::<M> };
 
         let inner = RwArc::new(
             AtomicDataWithOwner::new(
@@ -582,7 +587,6 @@ impl<M: AnyUFrameMeta + ?Sized + OwnerOf> DmaStream<M> {
         }
         proof {
             lemma_max_paddr_range();
-            lemma_paddr_to_vaddr_properties(this@.data.segment.start_paddr());
         }
 
         let vaddr = paddr_to_vaddr(this.segment.start_paddr());
@@ -637,7 +641,6 @@ impl<M: AnyUFrameMeta + ?Sized + OwnerOf> DmaStream<M> {
         }
         proof {
             lemma_max_paddr_range();
-            lemma_paddr_to_vaddr_properties(this@.data.segment.start_paddr());
         }
 
         let vaddr = paddr_to_vaddr(this.segment.start_paddr());
@@ -872,7 +875,7 @@ impl<M: AnyUFrameMeta + ?Sized + OwnerOf> DmaStream<M> {
                 &&& r.unwrap().cursor.range@.end <= KERNEL_END_VADDR
             },
     )]
-    pub fn reader<'a>(&'a self) -> core::result::Result<VmReader<'a, Infallible>, Error> {
+    pub fn reader<'a>(&'a self) -> Result<VmReader<'a, Infallible>, Error> {
         let inner = self.read_inner();
 
         if matches!(inner.direction, DmaDirection::ToDevice) {
@@ -922,7 +925,7 @@ impl<M: AnyUFrameMeta + ?Sized + OwnerOf> DmaStream<M> {
                 &&& r.unwrap().wf(writer_perm@->0)
             },
     )]
-    pub fn writer<'a>(&'a self) -> core::result::Result<VmWriter<'a, Infallible>, Error> {
+    pub fn writer<'a>(&'a self) -> Result<VmWriter<'a, Infallible>, Error> {
         let inner = self.read_inner();
 
         if matches!(inner.direction, DmaDirection::FromDevice) {
@@ -957,7 +960,7 @@ impl<M: AnyUFrameMeta + ?Sized + OwnerOf> DmaStream<M> {
         this: &RwLockReadGuard<DmaStreanInnerAtomic<M>, PreemptDisabled>,
         offset: usize,
         writer: &mut VmWriter<'_>,
-    ) -> core::result::Result<(), Error> {
+    ) -> Result<(), Error> {
         match this.direction {
             DmaDirection::ToDevice => return Err(Error::AccessDenied),
             _ => {},
@@ -985,7 +988,7 @@ impl<M: AnyUFrameMeta + ?Sized + OwnerOf> DmaStream<M> {
         this: &RwLockReadGuard<DmaStreanInnerAtomic<M>, PreemptDisabled>,
         offset: usize,
         reader: &mut VmReader<'_>,
-    ) -> core::result::Result<(), Error> {
+    ) -> Result<(), Error> {
         match this.direction {
             DmaDirection::FromDevice => return Err(Error::AccessDenied),
             _ => {},
@@ -1112,7 +1115,7 @@ impl<M: AnyUFrameMeta + ?Sized + Send + Sync + OwnerOf> VmIo<DmaStreamVmIoOwner<
         new_writer_own: VmIoOwner,
         old_owner: DmaStreamVmIoOwner<M>,
         new_owner: DmaStreamVmIoOwner<M>,
-        r: core::result::Result<(), Error>,
+        r: Result<(), Error>,
     ) -> bool {
         &&& self.inv()
         &&& new_owner == old_owner
@@ -1121,10 +1124,9 @@ impl<M: AnyUFrameMeta + ?Sized + Send + Sync + OwnerOf> VmIo<DmaStreamVmIoOwner<
         &&& new_writer.wf(new_writer_own)
         &&& match r {
             Ok(_) => {
-                &&& new_writer.avail_spec() == 0
-                &&& new_writer.cursor.vaddr == old_writer.cursor.vaddr + old_writer.avail_spec()
-                &&& new_writer_own.range.start == old_writer_own.range.start
-                    + old_writer.avail_spec()
+                &&& new_writer.avail() == 0
+                &&& new_writer.cursor.vaddr == old_writer.cursor.vaddr + old_writer.avail()
+                &&& new_writer_own.range.start == old_writer_own.range.start + old_writer.avail()
             },
             Err(_) => {
                 &&& new_writer == old_writer
@@ -1142,7 +1144,7 @@ impl<M: AnyUFrameMeta + ?Sized + Send + Sync + OwnerOf> VmIo<DmaStreamVmIoOwner<
         new_reader_own: VmIoOwner,
         old_owner: DmaStreamVmIoOwner<M>,
         new_owner: DmaStreamVmIoOwner<M>,
-        r: core::result::Result<(), Error>,
+        r: Result<(), Error>,
     ) -> bool {
         &&& self.inv()
         &&& new_owner == old_owner
@@ -1151,10 +1153,9 @@ impl<M: AnyUFrameMeta + ?Sized + Send + Sync + OwnerOf> VmIo<DmaStreamVmIoOwner<
         &&& new_reader.wf(new_reader_own)
         &&& match r {
             Ok(_) => {
-                &&& new_reader.remain_spec() == 0
-                &&& new_reader.cursor.vaddr == old_reader.cursor.vaddr + old_reader.remain_spec()
-                &&& new_reader_own.range.start == old_reader_own.range.start
-                    + old_reader.remain_spec()
+                &&& new_reader.remain() == 0
+                &&& new_reader.cursor.vaddr == old_reader.cursor.vaddr + old_reader.remain()
+                &&& new_reader_own.range.start == old_reader_own.range.start + old_reader.remain()
             },
             Err(_) => {
                 &&& new_reader == old_reader
@@ -1170,7 +1171,7 @@ impl<M: AnyUFrameMeta + ?Sized + Send + Sync + OwnerOf> VmIo<DmaStreamVmIoOwner<
         writer: &mut VmWriter<'_>,
         Tracked(writer_own): Tracked<&mut VmIoOwner>,
         Tracked(owner): Tracked<&mut DmaStreamVmIoOwner<M>>,
-    ) -> core::result::Result<(), Error> {
+    ) -> Result<(), Error> {
         proof {
             assert(Self::obeys_vmio_spec());
             assert(Self::obeys_vmio_read_requires());
@@ -1200,7 +1201,7 @@ impl<M: AnyUFrameMeta + ?Sized + Send + Sync + OwnerOf> VmIo<DmaStreamVmIoOwner<
         }
         if len == 0 {
             proof {
-                assert(writer.avail_spec() == 0);
+                assert(writer.avail() == 0);
             }
             return Ok(());
         }
@@ -1213,7 +1214,7 @@ impl<M: AnyUFrameMeta + ?Sized + Send + Sync + OwnerOf> VmIo<DmaStreamVmIoOwner<
             assert(writer_own.mem_view matches Some(VmIoMemView::WriteView(_)));
             assert(reader_own.mem_view matches Some(VmIoMemView::ReadView(_)));
             assert(reader_own.read_view_initialized());
-            assert(reader.remain_spec() >= len);
+            assert(reader.remain() >= len);
         }
 
         let copied = match reader.read_fallible(writer) {
@@ -1239,7 +1240,7 @@ impl<M: AnyUFrameMeta + ?Sized + Send + Sync + OwnerOf> VmIo<DmaStreamVmIoOwner<
         reader: &mut VmReader<'_>,
         Tracked(reader_own): Tracked<&mut VmIoOwner>,
         Tracked(owner): Tracked<&mut DmaStreamVmIoOwner<M>>,
-    ) -> core::result::Result<(), Error> {
+    ) -> Result<(), Error> {
         proof {
             assert(Self::obeys_vmio_spec());
             assert(Self::obeys_vmio_write_requires());
@@ -1269,7 +1270,7 @@ impl<M: AnyUFrameMeta + ?Sized + Send + Sync + OwnerOf> VmIo<DmaStreamVmIoOwner<
         }
         if len == 0 {
             proof {
-                assert(reader.remain_spec() == 0);
+                assert(reader.remain() == 0);
             }
             return Ok(());
         }
@@ -1277,7 +1278,7 @@ impl<M: AnyUFrameMeta + ?Sized + Send + Sync + OwnerOf> VmIo<DmaStreamVmIoOwner<
         proof {
             writer_own.advance(offset);
 
-            assert(writer.avail_spec() >= len);
+            assert(writer.avail() >= len);
         }
         let copied = match writer.write_fallible(reader) {
             Ok(copied) => copied,
@@ -1364,7 +1365,7 @@ impl<
         new_writer_own: VmIoOwner,
         old_owner: (),
         new_owner: (),
-        r: core::result::Result<(), Error>,
+        r: Result<(), Error>,
     ) -> bool {
         &&& self.inv()
         &&& new_owner == old_owner
@@ -1373,10 +1374,9 @@ impl<
         &&& new_writer.wf(new_writer_own)
         &&& match r {
             Ok(_) => {
-                &&& new_writer.avail_spec() == 0
-                &&& new_writer.cursor.vaddr == old_writer.cursor.vaddr + old_writer.avail_spec()
-                &&& new_writer_own.range.start == old_writer_own.range.start
-                    + old_writer.avail_spec()
+                &&& new_writer.avail() == 0
+                &&& new_writer.cursor.vaddr == old_writer.cursor.vaddr + old_writer.avail()
+                &&& new_writer_own.range.start == old_writer_own.range.start + old_writer.avail()
             },
             Err(_) => {
                 &&& new_writer == old_writer
@@ -1394,7 +1394,7 @@ impl<
         new_writer_own: VmIoOwner,
         old_owner: (),
         new_owner: (),
-        r: core::result::Result<(), Error>,
+        r: Result<(), Error>,
     ) -> bool {
         &&& self.inv()
         &&& new_owner == old_owner
@@ -1403,10 +1403,9 @@ impl<
         &&& new_reader.wf(new_writer_own)
         &&& match r {
             Ok(_) => {
-                &&& new_reader.remain_spec() == 0
-                &&& new_reader.cursor.vaddr == old_reader.cursor.vaddr + old_reader.remain_spec()
-                &&& new_writer_own.range.start == old_writer_own.range.start
-                    + old_reader.remain_spec()
+                &&& new_reader.remain() == 0
+                &&& new_reader.cursor.vaddr == old_reader.cursor.vaddr + old_reader.remain()
+                &&& new_writer_own.range.start == old_writer_own.range.start + old_reader.remain()
             },
             Err(_) => {
                 &&& new_reader == old_reader
@@ -1422,7 +1421,7 @@ impl<
         writer: &mut VmWriter<'_>,
         Tracked(writer_own): Tracked<&mut VmIoOwner>,
         Tracked(owner): Tracked<&mut ()>,
-    ) -> (r: core::result::Result<(), Error>) {
+    ) -> (r: Result<(), Error>) {
         proof {
             assert(Self::obeys_vmio_spec());
             assert(Self::obeys_vmio_read_requires());
@@ -1454,7 +1453,7 @@ impl<
         }
         if len == 0 {
             proof {
-                assert(writer.avail_spec() == 0);
+                assert(writer.avail() == 0);
             }
             return Ok(());
         }
@@ -1466,7 +1465,7 @@ impl<
             assert(writer_own.inv());
             assert(writer_own.mem_view matches Some(VmIoMemView::WriteView(_)));
             assert(reader_own.read_view_initialized());
-            assert(reader.remain_spec() >= len);
+            assert(reader.remain() >= len);
         }
 
         let copied = match reader.read_fallible(writer) {
@@ -1493,7 +1492,7 @@ impl<
         reader: &mut VmReader,
         Tracked(reader_own): Tracked<&mut VmIoOwner>,
         Tracked(owner): Tracked<&mut ()>,
-    ) -> (r: core::result::Result<(), Error>)
+    ) -> (r: Result<(), Error>)
         ensures
             Self::obeys_vmio_write_spec() ==> Self::write_spec(
                 *self,
@@ -1538,7 +1537,7 @@ impl<
         }
         if len == 0 {
             proof {
-                assert(reader.remain_spec() == 0);
+                assert(reader.remain() == 0);
             }
             return Ok(());
         }
@@ -1546,7 +1545,7 @@ impl<
         proof {
             slice_writer_own.advance(offset);
 
-            assert(writer.avail_spec() >= len);
+            assert(writer.avail() >= len);
         }
         let copied = match writer.write_fallible(reader) {
             Ok(copied) => copied,

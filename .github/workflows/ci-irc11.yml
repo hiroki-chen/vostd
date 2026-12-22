@@ -11,6 +11,7 @@ on:
       - "tools/patches/verus-irc11.patch"
       - "tools/tests/irc11_smoke.rs"
       - "tools/tests/irc11_objective_reject.rs"
+      - "tools/tests/irc11_cas_fail_reject.rs"
       - "tools/tests/rcu_callback_smoke.rs"
       - "dv/**"
       - "Cargo.toml"
@@ -27,6 +28,7 @@ on:
       - "tools/patches/verus-irc11.patch"
       - "tools/tests/irc11_smoke.rs"
       - "tools/tests/irc11_objective_reject.rs"
+      - "tools/tests/irc11_cas_fail_reject.rs"
       - "tools/tests/rcu_callback_smoke.rs"
       - "dv/**"
       - "Cargo.toml"
@@ -51,7 +53,7 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
       VERUS_REPOSITORY: https://github.com/asterinas/verus.git
-      VERUS_BASE_COMMIT: 74d4e6a23755c12cf710a9e2b17fd42ccd188390
+      VERUS_BASE_COMMIT: 966418d1f848040ce49fdc6e832a6580866d5b7c
       VERUS_IRC11_PATCH: tools/patches/verus-irc11.patch
 
     steps:
@@ -146,15 +148,19 @@ jobs:
             --crate-type=lib \
             tools/tests/irc11_smoke.rs
 
-      - name: Reject subjective cell contents
+      - name: Reject unsound weak-memory derivations
         run: |
-          if tools/verus/source/target-verus/release/verus --crate-type=lib \
-              tools/tests/irc11_objective_reject.rs > "$RUNNER_TEMP/objective-reject.log" 2>&1; then
-            echo "IRC11 regression: a cell permission published a ViewSeen"
-            exit 1
-          fi
-          grep -Fq 'PointsTo<vstd::prelude::Tracked<vstd::thread_view::ViewSeen>>: vstd::thread_view::Objective' \
-            "$RUNNER_TEMP/objective-reject.log"
+          for test in irc11_objective_reject irc11_cas_fail_reject; do
+            if tools/verus/source/target-verus/release/verus --crate-type=lib \
+                "tools/tests/$test.rs" > "$RUNNER_TEMP/$test.log" 2>&1; then
+              echo "IRC11 regression: $test verified"
+              exit 1
+            fi
+          done
+          grep -Fq 'pcell::PointsTo<u64>: vstd::thread_view::Objective' \
+            "$RUNNER_TEMP/irc11_objective_reject.log"
+          grep -q 'assertion failed' "$RUNNER_TEMP/irc11_cas_fail_reject.log"
+          grep -Fq 'irc11_cas_fail_reject.rs:30:' "$RUNNER_TEMP/irc11_cas_fail_reject.log"
 
       - name: Verify IRC11 adapters and OSTD bridge
         run: |

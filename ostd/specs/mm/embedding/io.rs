@@ -36,8 +36,8 @@
 //! - **Exec `VmReader` / `VmWriter` handle**: exec `requires` includes
 //!   `self.inv()` and `self.wf(owner)` over the runtime handle. We
 //!   don't model the handle, so these conjuncts are MODEL GAPS.
-//! - **`remain_spec` / `avail_spec`-bound preconditions**: `skip`
-//!   requires `nbytes <= self.remain_spec()`. Handle-derived,
+//! - **`remain` / `avail`-bound preconditions**: `skip`
+//!   requires `nbytes <= self.remain()`. Handle-derived,
 //!   inexpressible without the handle.
 //! - **`from_kernel_space`**: exec ensures `read_view_initialized()` /
 //!   `has_write_view()` only under a kernel-VA range guard
@@ -45,7 +45,7 @@
 //!   We assume that branch (i.e., the embedding proofs commit to
 //!   `read_view_initialized()` / `has_write_view()` unconditionally) —
 //!   formally a slight strengthening pending kernel-VA modeling.
-use vstd::{pervasive::arbitrary, prelude::*};
+use vstd::prelude::*;
 use vstd_extra::ownership::*;
 
 use crate::specs::mm::io::*;
@@ -261,11 +261,11 @@ pub(super) proof fn new_vm_io_step<'a>(
         VmIoKind::Writer => tracked_vm_space_writer_embedded(vm_space, vaddr, len),
     };
     match owner_opt {
-        Option::Some(owner) => {
+        Some(owner) => {
             let tracked entry = tracked_vm_io_entry_new(vs, kind, vaddr, len, owner);
-            Option::Some(entry)
+            Some(entry)
         },
-        Option::None => Option::None,
+        None => None,
     }
 }
 

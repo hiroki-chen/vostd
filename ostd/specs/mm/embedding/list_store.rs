@@ -7,12 +7,8 @@
 //! Unlike `VmStore` (which fixes concrete configs such as
 //! `UserPtConfig`), `ListStore<M>` is *generic* over the link metadata
 //! `M`. The kernel's `LinkedList<M>` is a generic library with no
-//! canonical concrete instantiation in ostd, and `LinkedListOwner<M>`
-//! cannot be type-erased to `dyn`: its per-link permission is the
-//! associated type `<M as Repr<MetaSlotSmall>>::Perm`, embedded in
-//! `LinkInnerPerms<M>`, so the trait is not object-safe (cf.
-//! `Frame<dyn AnyFrameMeta>`, which works only because it exposes no
-//! associated type post-erasure).
+//! canonical concrete instantiation in ostd. The harness keeps `M` explicit
+//! so that its typed metadata projections match the list under test.
 //!
 //! # State
 //!
@@ -204,14 +200,17 @@ pub proof fn tracked_empty_list_owner<M: AnyFrameMeta + Repr<MetaSlotSmall>>() -
     LinkedListOwner<M>)
     ensures
         res.list =~= Seq::<LinkOwner>::empty(),
-        res.repr_perms =~= Seq::<LinkInnerPerms<M>>::empty(),
         res.metadata_perms =~= Seq::<MetadataPerm>::empty(),
         res.list_id == 0,
 {
     let tracked list = Seq::<LinkOwner>::tracked_empty();
-    let tracked repr_perms = Seq::<LinkInnerPerms<M>>::tracked_empty();
     let tracked metadata_perms = Seq::<MetadataPerm>::tracked_empty();
-    let tracked res = LinkedListOwner::<M> { list, repr_perms, metadata_perms, list_id: 0 };
+    let tracked res = LinkedListOwner::<M> {
+        list,
+        metadata_perms,
+        list_id: 0,
+        _marker: core::marker::PhantomData,
+    };
     res
 }
 
@@ -770,7 +769,7 @@ impl<M: AnyFrameMeta + Repr<MetaSlotSmall>> ListStore<M> {
             old(self).lists[id].list.len() > 0 ==> res is Some,
     {
         if self.lists[id].list.len() == 0 {
-            Option::None
+            None
         } else {
             let tracked mut owner = self.lists.tracked_remove(id);
             let tracked frame_own = tracked_pop_front_embedded(&mut self.regions, &mut owner);
@@ -779,7 +778,7 @@ impl<M: AnyFrameMeta + Repr<MetaSlotSmall>> ListStore<M> {
 
             self.loose.tracked_insert(new_loose, frame_own);
 
-            Option::Some(new_loose)
+            Some(new_loose)
         }
     }
 
@@ -824,7 +823,7 @@ impl<M: AnyFrameMeta + Repr<MetaSlotSmall>> ListStore<M> {
             old(self).lists[id].list.len() > 0 ==> res is Some,
     {
         if self.lists[id].list.len() == 0 {
-            Option::None
+            None
         } else {
             let tracked mut owner = self.lists.tracked_remove(id);
             let tracked frame_own = tracked_pop_back_embedded(&mut self.regions, &mut owner);
@@ -833,7 +832,7 @@ impl<M: AnyFrameMeta + Repr<MetaSlotSmall>> ListStore<M> {
 
             self.loose.tracked_insert(new_loose, frame_own);
 
-            Option::Some(new_loose)
+            Some(new_loose)
         }
     }
 
@@ -883,7 +882,7 @@ impl<M: AnyFrameMeta + Repr<MetaSlotSmall>> ListStore<M> {
         if !(0 <= n < self.lists[id].list.len()) {
             // Exec take-at-position returns `None` when `n` is out of
             // range; the store is unchanged.
-            Option::None
+            None
         } else {
             let tracked mut owner = self.lists.tracked_remove(id);
             let tracked frame_own = axiom_take_at_embedded(&mut self.regions, &mut owner, n);
@@ -892,7 +891,7 @@ impl<M: AnyFrameMeta + Repr<MetaSlotSmall>> ListStore<M> {
 
             self.loose.tracked_insert(new_loose, frame_own);
 
-            Option::Some(new_loose)
+            Some(new_loose)
         }
     }
 
@@ -1095,7 +1094,7 @@ impl<M: AnyFrameMeta + Repr<MetaSlotSmall>> ListStore<M> {
         if !(0 <= self.cursors[id].index < self.cursors[id].length()) {
             // Exec `CursorMut::take_current` returns `None` when the
             // cursor is not on an element; the store is unchanged.
-            Option::None
+            None
         } else {
             let ghost n = self.cursors[id].index;
 
@@ -1108,7 +1107,7 @@ impl<M: AnyFrameMeta + Repr<MetaSlotSmall>> ListStore<M> {
 
             self.loose.tracked_insert(new_loose, frame_own);
 
-            Option::Some(new_loose)
+            Some(new_loose)
         }
     }
 }
