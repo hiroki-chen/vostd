@@ -30,13 +30,15 @@ broadcast use vstd::set::group_set_lemmas;
 pub ghost struct RcuRemovalObservation {
     pub root: Loc,
     pub timestamp: nat,
-    pub message_view: Irc11ThreadView,
+    /// The remover's view right after the removal. The removal message carries
+    /// it, and whoever acquires it can no longer read an older message.
+    pub view: Irc11ThreadView,
 }
 
 impl RcuRemovalObservation {
-    /// A native view covers the removal's publication view.
+    /// A native view covers the remover's view.
     pub open spec fn observed_by(self, view: Irc11ThreadView) -> bool {
-        view.contains(self.message_view)
+        view.contains(self.view)
     }
 }
 
@@ -194,7 +196,7 @@ impl RcuRetirementAuth {
             !old(self).removals().contains_key(previous.block_info().obj()),
             removal.root == root.domain(),
             root.root().current_timestamp() == removal.timestamp,
-            history.thread_view(removal.timestamp) == removal.message_view,
+            history.thread_view(removal.timestamp).contains(removal.view),
             forall|ts: nat| #[trigger]
                 root.root().publications().contains_pair(ts, Some(previous.block_info().obj()))
                     ==> ts < removal.timestamp,

@@ -9,7 +9,7 @@
 //! evidence only: physical borrowing still requires the CPU/lease protocol.
 use vstd::{prelude::*, resource::Loc};
 use vstd_extra::{
-    atomic_irc11::{AtomicHistory, AtomicPointsTo, ThreadView, load_acquire},
+    atomic_irc11::{AtomicHistory, AtomicPointsTo, ThreadView, load_acquire, observes_timestamp},
     ownership::Inv,
     rcu_objects::RcuBlockInfo,
 };
@@ -298,7 +298,7 @@ impl TraversalGuard {
             load_acquire(*points_to, start, after, ptr, timestamp, message_view),
             self.observed.links.contains_key(source) ==> {
                 &&& start.contains(observed_view)
-                &&& points_to.get_timestamp(observed_view) == Some(self.observed.seen_at(source))
+                &&& observes_timestamp(*points_to, observed_view, self.observed.seen_at(source))
             },
         ensures
             res.inv(graph),

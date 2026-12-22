@@ -134,11 +134,7 @@ fn box_read_update_and_callback(cpu: CpuId) {
         if let Some(pending) = retired_first {
             proof {
                 assert(context@.contains(first_view));
-                ThreadView::contains_trans(
-                    context@,
-                    first_view,
-                    pending.record().removal.message_view,
-                );
+                ThreadView::contains_trans(context@, first_view, pending.record().removal.view);
             }
             guard.enqueue(pending, Tracked(&context));
         }

@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Native release/acquire handoff for the RCU monitor's objective resources.
+//! Native release/acquire handoff for the RCU monitor's protected resources.
 //!
 //! # Verified Properties
 //! Successful CAS imports the last unlock's native message view before exposing
 //! protected resources. Unlock requires the caller's actual view to cover their
-//! publication obligations. No subjective token is stored inside the invariant.
+//! publication obligations. The invariant stores the resource only as a
+//! [`ViewAt`] of the releasing thread's view, so the resource itself may be
+//! subjective, such as a non-atomic memory permission.
 //! The guard is linear and must be explicitly released; this is not IRQ masking.
 use vstd::{
     invariant::{AtomicInvariant, InvariantPredicate},
@@ -17,7 +19,8 @@ use vstd::{
 };
 use vstd_extra::{
     atomic_irc11::{
-        AtomicId, AtomicPointsTo, Objective, PAtomicWeakPtr, ReleaseViewSeen, ThreadView, ViewSeen,
+        AtomicHistory, AtomicId, AtomicPointsTo, Objective, PAtomicWeakPtr, ReleaseViewSeen,
+        ThreadView, ViewAt, ViewSeen, observes_timestamp,
     },
     external::NonNullAdditionalFns,
 };
@@ -45,12 +48,13 @@ pub trait WeakLockPredicate<R> {
 tracked struct LockState<R> {
     points_to: AtomicPointsTo<*mut u8>,
     owner: GhostVarAuth<(nat, ThreadView)>,
-    available: Option<(R, GhostVar<(nat, ThreadView)>)>,
+    available: Option<(ViewAt<R>, GhostVar<(nat, ThreadView)>)>,
 }
 
-// SAFETY: native atomic ownership, objective RA tokens, and R: Objective only.
-// ThreadView is an inert snapshot; no ViewSeen is stored or fabricated.
-unsafe impl<R: Objective> Objective for LockState<R> {
+// SAFETY: every field is objective for any R: native atomic ownership, RA
+// tokens, and a resource that stays behind its synchronizing view. ThreadView
+// is an inert snapshot; no ViewSeen is stored or fabricated.
+unsafe impl<R> Objective for LockState<R> {
 
 }
 
@@ -58,7 +62,7 @@ ghost struct LockPredicate<P> {
     marker: PhantomData<P>,
 }
 
-impl<R: Objective, P: WeakLockPredicate<R>> InvariantPredicate<
+impl<R, P: WeakLockPredicate<R>> InvariantPredicate<
     (AtomicId, Loc, P::Key),
     LockState<R>,
 > for LockPredicate<P> {
@@ -66,19 +70,63 @@ impl<R: Objective, P: WeakLockPredicate<R>> InvariantPredicate<
         &&& state.points_to.loc() == key.0
         &&& state.owner.id() == key.1
         &&& state.points_to.hist().is_max_timestamp(state.owner@.0)
-        &&& state.points_to.get_timestamp(state.owner@.1) == Some(state.owner@.0)
+        &&& observes_timestamp(state.points_to, state.owner@.1, state.owner@.0)
+        &&& unlocked_is_followed(state.points_to.hist(), state.owner@.0)
         &&& match state.available {
             Some((resource, token)) => {
                 &&& state.points_to.hist().value(state.owner@.0).addr() == 0
                 &&& token.id() == key.1
-                &&& P::inv(key.2, resource)
+                &&& P::inv(key.2, resource.value())
                 &&& state.points_to.hist().thread_view(state.owner@.0).contains(
-                    P::required_view(resource),
+                    resource.thread_view(),
+                )
+                &&& state.points_to.hist().thread_view(state.owner@.0).contains(
+                    P::required_view(resource.value()),
                 )
             },
             None => state.points_to.hist().value(state.owner@.0).addr() != 0,
         }
     }
+}
+
+/// Every unlocked message except the newest has an immediate successor.
+///
+/// An acquiring CAS needs a free timestamp right after the unlocked message it
+/// reads, so it can only read the newest one.
+spec fn unlocked_is_followed(history: AtomicHistory<*mut u8>, newest: nat) -> bool {
+    forall|ts: nat|
+        history.contains_timestamp(ts) && ts != newest && #[trigger] history.value(ts).addr() == 0
+            ==> history.contains_timestamp(ts + 1)
+}
+
+/// Appending a newer message keeps every older unlocked message followed, as
+/// long as the old newest message was locked or the new one directly follows it.
+proof fn lemma_append_keeps_unlocked_followed(
+    history: AtomicHistory<*mut u8>,
+    newest: nat,
+    timestamp: nat,
+    value: *mut u8,
+    message_view: ThreadView,
+)
+    requires
+        history.is_max_timestamp(newest),
+        unlocked_is_followed(history, newest),
+        newest < timestamp,
+        history.value(newest).addr() != 0 || timestamp == newest + 1,
+    ensures
+        history.insert(timestamp, value, message_view).is_max_timestamp(timestamp),
+        unlocked_is_followed(history.insert(timestamp, value, message_view), timestamp),
+{
+    let next = history.insert(timestamp, value, message_view);
+    assert forall|ts: nat|
+        next.contains_timestamp(ts) && ts != timestamp && #[trigger] next.value(ts).addr()
+            == 0 implies next.contains_timestamp(ts + 1) by {
+        assert(history.contains_timestamp(ts));
+        assert(history.value(ts) == next.value(ts));
+        if ts != newest {
+            assert(history.contains_timestamp(ts + 1));
+        }
+    };
 }
 
 type LockInvariant<R, P> = AtomicInvariant<
@@ -130,17 +178,16 @@ impl<R> WeakLockGuard<R> {
 }
 
 /* A pointer-sized null/non-null flag reuses the repository's native CAS
- * adapter (whose successful RMW reads the maximum history timestamp). Neither
- * flag value is dereferenced. This new explicit lock does not replace SpinLock.
+ * adapter. Neither flag value is dereferenced. This new explicit lock does not replace SpinLock.
  * Origin Rust: <none; new executable code>
  */
 
-pub struct RcuWeakLock<R: Objective + 'static, P: WeakLockPredicate<R> + 'static> {
+pub struct RcuWeakLock<R: 'static, P: WeakLockPredicate<R> + 'static> {
     atomic: PAtomicWeakPtr<u8>,
     tracked_state: Tracked<&'static LockInvariant<R, P>>,
 }
 
-impl<R: Objective + 'static, P: WeakLockPredicate<R> + 'static> RcuWeakLock<R, P> {
+impl<R: 'static, P: WeakLockPredicate<R> + 'static> RcuWeakLock<R, P> {
     /// The native flag and retained invariant always refer to the same atomic location.
     #[verifier::type_invariant]
     closed spec fn type_inv(self) -> bool {
@@ -148,7 +195,7 @@ impl<R: Objective + 'static, P: WeakLockPredicate<R> + 'static> RcuWeakLock<R, P
     }
 }
 
-impl<R: Objective + 'static, P: WeakLockPredicate<R> + 'static> RcuWeakLock<R, P> {
+impl<R: 'static, P: WeakLockPredicate<R> + 'static> RcuWeakLock<R, P> {
     /// Identity used to match this lock with its unique checked-out guard.
     pub closed spec fn id(&self) -> Loc {
         self.tracked_state@.constant().1
@@ -163,7 +210,7 @@ impl<R: Objective + 'static, P: WeakLockPredicate<R> + 'static> RcuWeakLock<R, P
     ///
     /// # Verified Properties
     /// ## Safety
-    /// - Stores only objective resources; no subjective view token enters the invariant.
+    /// - Stores the resource at the published view; no subjective view token enters the invariant.
     /// ## Functional Correctness
     /// - Release-publishes the initial resource's required observations.
     /// ## Preconditions
@@ -185,8 +232,10 @@ impl<R: Objective + 'static, P: WeakLockPredicate<R> + 'static> RcuWeakLock<R, P
             res.key() == key,
             final(view)@.contains(old(view)@),
     {
+        // Start locked: the release store below is then the only unlocked
+        // message, so no acquirer can read one that lacks the published view.
         let (atomic, Tracked(mut points_to), Tracked(initial), Ghost(initial_ts)) =
-            PAtomicWeakPtr::<u8>::new(core::ptr::null_mut());
+            PAtomicWeakPtr::<u8>::new(core::ptr::NonNull::<u8>::dangling().as_ptr());
         proof {
             let ghost before = view@;
             let tracked previous = *view;
@@ -195,6 +244,11 @@ impl<R: Objective + 'static, P: WeakLockPredicate<R> + 'static> RcuWeakLock<R, P
             ThreadView::join_comm(before, initial@);
             assert(view@.contains(before));
             assert(view@.contains(initial@));
+        }
+        // The release store below publishes the view at which the resource was parked.
+        let tracked (resource, parked) = ViewAt::new_incl(resource, *view);
+        proof {
+            *view = parked;
             points_to.get_timestamp_monotonic(view@, initial@);
         }
         let Ghost(stored) = atomic.store(
@@ -210,7 +264,7 @@ impl<R: Objective + 'static, P: WeakLockPredicate<R> + 'static> RcuWeakLock<R, P
             assert(stored.timestamp > initial_ts);
             assert(state.points_to.hist().is_max_timestamp(stored.timestamp));
             assert(view@.contains(old(view)@));
-            assert(view@.contains(P::required_view(resource)));
+            assert(view@.contains(P::required_view(resource.value())));
         }
         let tracked invariant = AtomicInvariant::new(
             (atomic.loc(), state.owner.id(), key),
@@ -275,10 +329,22 @@ impl<R: Objective + 'static, P: WeakLockPredicate<R> + 'static> RcuWeakLock<R, P
             match update.0 { Ok(_) => {
                 let tracked guard;
                 proof {
+                    assert(before.hist().value(update.2@.load_timestamp).addr() == 0);
                     assert(update.2@.load_timestamp == state.owner@.0);
                     let tracked (resource, mut token) = state.available.tracked_take();
                     state.owner.update(&mut token, (update.2@.load_timestamp + 1, view@));
+                    ThreadView::contains_strict_contains(
+                        update.2@.store_message_view, update.2@.load_message_view);
+                    ThreadView::contains_trans(
+                        view@, update.2@.store_message_view, update.2@.load_message_view);
+                    ThreadView::contains_trans(
+                        view@, update.2@.load_message_view, resource.thread_view());
+                    ThreadView::contains_trans(
+                        view@, update.2@.load_message_view, P::required_view(resource.value()));
+                    let tracked resource = resource.into_inner(*view);
                     guard = WeakLockGuard { resource, token };
+                    lemma_append_keeps_unlocked_followed(before.hist(), update.2@.load_timestamp,
+                        update.2@.load_timestamp + 1, locked, update.2@.store_message_view);
                 }
                 result = (true, Tracked(Some(guard)));
             }, Err(_) => {
@@ -320,17 +386,32 @@ impl<R: Objective + 'static, P: WeakLockPredicate<R> + 'static> RcuWeakLock<R, P
         }
         let atomic = self.raw_atomic();
         let unlocked = core::ptr::null_mut();
+        let tracked WeakLockGuard { resource, mut token } = guard;
+        // The release store below publishes the view at which the resource was parked.
+        let tracked (resource, parked) = ViewAt::new_incl(resource, *view);
+        proof {
+            *view = parked;
+        }
         vstd::invariant::open_atomic_invariant!(self.tracked_state.get() => state => {
-            let tracked WeakLockGuard { resource, mut token } = guard;
             proof {
                 state.owner.agree(&token);
                 state.points_to.get_timestamp_monotonic(view@, token@.1);
+                // The guard's token is unique, so the newest message is a locked one.
+                if let Some((_, other)) = &state.available {
+                    state.owner.update(&mut token, (other@.0 + 1, other@.1));
+                    state.owner.agree(other);
+                    assert(false);
+                }
             }
+            let ghost before = state.points_to;
+            let ghost newest = state.owner@.0;
             let Ghost(stored) = atomic.store(unlocked, Ordering::Release,
                 Tracked(view), Tracked(ReleaseViewSeen::new()), Tracked(&mut state.points_to));
             proof {
                 state.owner.update(&mut token, (stored.timestamp, view@));
                 state.available = Some((resource, token));
+                lemma_append_keeps_unlocked_followed(before.hist(), newest,
+                    stored.timestamp, unlocked, stored.message_view);
             }
         });
     }

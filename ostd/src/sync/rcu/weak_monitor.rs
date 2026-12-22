@@ -14,7 +14,6 @@ use vstd::{
 };
 use vstd_extra::{
     atomic_irc11::{ThreadView, ViewSeen},
-    auxiliary::OptionExtraFns,
     ownership::Inv,
 };
 
@@ -31,7 +30,10 @@ use super::{
     non_null::NonNullPtr,
     weak_lock::{RcuWeakLock, WeakLockGuard, WeakLockPredicate},
 };
-use crate::cpu::CpuId;
+use crate::{
+    cpu::{CpuId, lemma_cpu_id_injective, lemma_cpu_id_model},
+    util::id_set::Id,
+};
 use alloc::vec::Vec;
 
 verus! {
@@ -65,13 +67,6 @@ struct MonitorState {
     ghost_key: Ghost<RcuMonitorKey>,
     ghost_next_epoch: Ghost<nat>,
     ghost_handoff: Ghost<ThreadView>,
-}
-
-// Verus does not derive auto-trait bounds for this struct. Its non-ghost
-// fields are checked to be objective by `monitor_state_fields_are_objective`
-// below; in particular queued callbacks carry only objective captures.
-unsafe impl vstd::thread_view::Objective for MonitorState {
-
 }
 
 spec fn summaries(callbacks: Seq<RcuCallbackWork>) -> Seq<RcuCallbackSummary> {
@@ -796,7 +791,9 @@ fn contains_cpu(cpus: &Vec<CpuId>, cpu: CpuId) -> bool
     {
         if cpus[index].as_usize() == cpu.as_usize() {
             proof {
-                crate::cpu::lemma_cpu_id_injective(cpus@[index as int], cpu);
+                lemma_cpu_id_model(cpus@[index as int]);
+                lemma_cpu_id_model(cpu);
+                lemma_cpu_id_injective(cpus@[index as int], cpu);
             }
             return true;
         }
@@ -806,12 +803,3 @@ fn contains_cpu(cpus: &Vec<CpuId>, cpu: CpuId) -> bool
 }
 
 } // verus!
-// Compile-time check backing the `Objective` impl for `MonitorState`.
-#[allow(dead_code)]
-fn monitor_state_fields_are_objective() {
-    fn objective<T: vstd::thread_view::Objective>() {}
-    objective::<Vec<RcuCallbackWork>>();
-    objective::<Vec<CpuId>>();
-    objective::<Tracked<Option<RcuGracePeriod>>>();
-    objective::<Tracked<RcuRetiredFacts>>();
-}

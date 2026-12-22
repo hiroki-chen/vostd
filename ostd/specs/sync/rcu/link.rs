@@ -9,7 +9,7 @@
 //! domain. Its pointer in this graph is only a heterogeneous identity label.
 use vstd::{prelude::*, resource::Loc};
 use vstd_extra::{
-    atomic_irc11::{AtomicHistory, AtomicPointsTo, ThreadView},
+    atomic_irc11::{AtomicHistory, AtomicPointsTo, ThreadView, observes_timestamp},
     ownership::Inv,
     rcu_objects::owned_root::{RcuRootOwnedGhost, rcu_owned_root_history_inv},
 };
@@ -181,9 +181,7 @@ pub proof fn lemma_observed_link_removals<T>(
             points_to.hist().contains_timestamp(ts) ==> graph.events.contains_key((source, ts)),
         forall|obj: nat| #[trigger]
             removals.contains_key(obj) ==> {
-                &&& points_to.get_timestamp(removals[obj].message_view) == Some(
-                    removals[obj].timestamp,
-                )
+                &&& observes_timestamp(*points_to, removals[obj].view, removals[obj].timestamp)
                 &&& graph.events.contains_key((source, removals[obj].timestamp))
                 &&& forall|edge: LinkEdge| #[trigger]
                     graph.incoming[AllocationId { domain, object: obj }].contains(edge) ==> {
@@ -200,7 +198,7 @@ pub proof fn lemma_observed_link_removals<T>(
         res.0.links.dom().subset_of(Set::empty().insert(source)),
         res.0.links.contains_key(source) ==> {
             &&& view.contains(res.1)
-            &&& points_to.get_timestamp(res.1) == Some(res.0.seen_at(source))
+            &&& observes_timestamp(*points_to, res.1, res.0.seen_at(source))
         },
     decreases removals.len(),
 {
@@ -225,7 +223,7 @@ pub proof fn lemma_observed_link_removals<T>(
         ) >= removals[obj].timestamp {
             (previous.links, previous_view)
         } else {
-            (Map::empty().insert(source, removals[obj].timestamp), removals[obj].message_view)
+            (Map::empty().insert(source, removals[obj].timestamp), removals[obj].view)
         };
         let child = AllocationId { domain, object: obj };
         let observed = SeenRemoved { removed: previous.removed.insert(child), links };

@@ -14,7 +14,9 @@ use vstd::{
     resource::Loc,
 };
 use vstd_extra::{
-    atomic_irc11::{AtomicId, Objective, PAtomicWeakPtr, ThreadView, ViewSeen},
+    atomic_irc11::{
+        AtomicId, Objective, PAtomicWeakPtr, ThreadView, ViewSeen, lemma_update_reads_newest,
+    },
     ownership::Inv,
 };
 
@@ -485,7 +487,7 @@ impl<
             let ghost old_timestamp = state.root().root().current_timestamp();
             let swapped = atomic.swap_release(ptr, Tracked(view), Tracked(state.tracked_borrow_points_to_mut()));
             proof {
-                assert(swapped.2@.load_timestamp == old_timestamp);
+                lemma_update_reads_newest(before.hist(), old_timestamp, swapped.2@.load_timestamp);
                 if !self.key().nullable { assert(swapped.0.addr() != 0); }
                 assert forall|ts: nat| state.points_to().hist().contains_timestamp(ts) && !self.key().nullable
                     implies #[trigger] state.points_to().hist().value(ts).addr() != 0 by {
@@ -497,7 +499,7 @@ impl<
             }
             let tracked retired = state.tracked_replace::<Pred>(
                 before, ptr, swapped.2@.load_timestamp + 1,
-                swapped.2@.store_message_view, ownership, link_source,
+                swapped.2@.store_message_view, view@, ownership, link_source,
             );
             result = (swapped.0, Tracked(retired));
         });
@@ -576,7 +578,7 @@ impl<
             match exchanged.0 {
                 Ok(previous) => {
                     proof {
-                        assert(exchanged.2@.load_timestamp == previous_ts);
+                        lemma_update_reads_newest(before.hist(), previous_ts, exchanged.2@.load_timestamp);
                         if !self.key().nullable { assert(previous.addr() != 0); }
                         assert forall|ts: nat| state.points_to().hist().contains_timestamp(ts) && !self.key().nullable
                             implies #[trigger] state.points_to().hist().value(ts).addr() != 0 by {
@@ -587,7 +589,7 @@ impl<
                         };
                     }
                     let tracked retired = state.tracked_replace::<Pred>(before, ptr,
-                        exchanged.2@.load_timestamp + 1, exchanged.2@.store_message_view, ownership, None);
+                        exchanged.2@.load_timestamp + 1, exchanged.2@.store_message_view, view@, ownership, None);
                     result = (Ok(previous), Tracked(retired), Tracked(None));
                 },
                 Err(actual) => { result = (Err(actual), Tracked(None), Tracked(ownership)); },

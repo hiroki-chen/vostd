@@ -8,7 +8,10 @@
 //! reclaimed allocations before any physical permission is borrowed.
 use vstd::{prelude::*, raw_ptr::spec_cast_ptr_to_thin_ptr, resource::Loc};
 use vstd_extra::{
-    atomic_irc11::{AtomicPointsTo, Objective, ThreadView, ViewSeen, load_acquire},
+    atomic_irc11::{
+        AtomicPointsTo, Objective, ThreadView, ViewSeen, history_is_contiguous,
+        lemma_append_contiguous, load_acquire, observes_timestamp,
+    },
     ownership::Inv,
     rcu_objects::{
         RcuBlockInfo,
@@ -261,7 +264,12 @@ impl<T, O> RcuRootAtomicState<T, O> {
         self,
         points_to: AtomicPointsTo<*mut T>,
     ) -> bool {
-        &&& rcu_owned_root_history_inv(points_to.hist(), self.root())
+        &&& rcu_owned_root_history_inv(
+            points_to.hist(),
+            self.root(),
+        )
+        // Only read-modify-writes modify the root, so each of them reads the current publication.
+        &&& history_is_contiguous(points_to.hist())
         &&& self.retirement().domain() == self.root().domain()
         &&& self.permissions().inv()
         &&& self.permissions().domain() == self.root().domain()
@@ -280,7 +288,7 @@ impl<T, O> RcuRootAtomicState<T, O> {
                 let removal = self.retirement().removals()[obj];
                 &&& removal.root == self.root().domain()
                 &&& points_to.hist().contains_timestamp(removal.timestamp)
-                &&& points_to.get_timestamp(removal.message_view) == Some(removal.timestamp)
+                &&& observes_timestamp(points_to, removal.view, removal.timestamp)
                 &&& forall|ts: nat| #[trigger]
                     self.root().root().publications().contains_pair(ts, Some(obj)) ==> ts
                         < removal.timestamp
@@ -432,7 +440,7 @@ impl<T, O> RcuRootAtomicState<T, O> {
                     fact.lemma_agree(&self.retirement);
                     let tracked facts = reader.tracked_retired_facts_observed_by(start_view);
                     assert(record.removal.observed_by(start_view));
-                    self.points_to.get_timestamp_monotonic(start_view, record.removal.message_view);
+                    self.points_to.get_timestamp_monotonic(start_view, record.removal.view);
                     assert(self.root.root().publications().contains_pair(timestamp, Some(obj)));
                     assert(self.points_to.get_timestamp(start_view)->Some_0 <= timestamp
                         < record.removal.timestamp);
@@ -564,7 +572,9 @@ impl<T, O> RcuRootAtomicState<T, O> {
             source_ptr,
         );
         assert forall|obj: nat| #[trigger] self.retirement.removals().contains_key(obj) implies {
-            &&& self.points_to.get_timestamp(self.retirement.removals()[obj].message_view) == Some(
+            &&& observes_timestamp(
+                self.points_to,
+                self.retirement.removals()[obj].view,
                 self.retirement.removals()[obj].timestamp,
             )
             &&& graph.events.contains_key((source, self.retirement.removals()[obj].timestamp))
@@ -604,7 +614,7 @@ impl<T, O> RcuRootAtomicState<T, O> {
                 ThreadView::contains_trans(
                     before_view,
                     start_view,
-                    self.retirement.removals()[id.object].message_view,
+                    self.retirement.removals()[id.object].view,
                 );
             };
         };
@@ -731,20 +741,26 @@ impl<T, O> RcuRootAtomicState<T, O> {
     }
 
     /// Publishes fresh ownership after a native release replacement and retires the old root.
+    ///
+    /// `removal_view` is the remover's own view after the replacement. A release
+    /// replacement does not import the previous message, so `message_view` may
+    /// exceed what the remover has observed.
     pub proof fn tracked_replace<Pred: RcuRootOwnershipPredicate<T, O>>(
         tracked &mut self,
         before: AtomicPointsTo<*mut T>,
         ptr: *mut T,
         timestamp: nat,
         message_view: ThreadView,
+        removal_view: ThreadView,
         tracked ownership: Option<O>,
         link_source: Option<(AllocationId, *mut T)>,
     ) -> (tracked retired: Option<RcuRetiredRoot<T>>)
         requires
             old(self).inv_at::<Pred>(before),
-            old(self).root().root().current_timestamp() < timestamp,
+            old(self).root().root().current_timestamp() + 1 == timestamp,
             old(self).points_to().hist() == before.hist().insert(timestamp, ptr, message_view),
-            old(self).points_to().get_timestamp(message_view) == Some(timestamp),
+            observes_timestamp(old(self).points_to(), removal_view, timestamp),
+            message_view.contains(removal_view),
             forall|view: ThreadView| #[trigger]
                 before.get_timestamp(view) == old(self).points_to().get_timestamp(view),
             (ownership is Some) == (ptr.addr() != 0),
@@ -781,12 +797,18 @@ impl<T, O> RcuRootAtomicState<T, O> {
                 &&& retired.record().removal == (RcuRemovalObservation {
                     root: final(self).root().domain(),
                     timestamp,
-                    message_view,
+                    view: removal_view,
                 })
             },
     {
         let ghost original_root = self.root;
         let ghost original_permissions = self.permissions;
+        lemma_append_contiguous(
+            before.hist(),
+            original_root.root().current_timestamp(),
+            ptr,
+            message_view,
+        );
         let tracked unit = match ownership {
             Some(_) => Some(()),
             None => None,
@@ -833,7 +855,7 @@ impl<T, O> RcuRootAtomicState<T, O> {
                 let ghost removal = RcuRemovalObservation {
                     root: self.root.domain(),
                     timestamp,
-                    message_view,
+                    view: removal_view,
                 };
                 // Establish the no-incoming-edge premise before issuing retirement.
                 let ghost link_removal = match link_source {
@@ -897,7 +919,7 @@ impl<T, O> RcuRootAtomicState<T, O> {
             let removal = self.retirement.removals()[obj];
             &&& removal.root == self.root.domain()
             &&& self.points_to.hist().contains_timestamp(removal.timestamp)
-            &&& self.points_to.get_timestamp(removal.message_view) == Some(removal.timestamp)
+            &&& observes_timestamp(self.points_to, removal.view, removal.timestamp)
             &&& forall|ts: nat| #[trigger]
                 self.root.root().publications().contains_pair(ts, Some(obj)) ==> ts
                     < removal.timestamp

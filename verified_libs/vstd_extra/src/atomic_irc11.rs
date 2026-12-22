@@ -410,6 +410,82 @@ impl<T> PAtomicWeakPtr<T> {
     }
 }
 
+/// Whether `view` has observed the write at `timestamp` or a later one.
+pub open spec fn observes_timestamp<T>(
+    points_to: AtomicPointsTo<T>,
+    view: ThreadView,
+    timestamp: Timestamp,
+) -> bool {
+    points_to.get_timestamp(view) matches Some(seen) && timestamp <= seen
+}
+
+/// Whether the recorded timestamps form an interval without gaps, as they do
+/// for a location that is written only by read-modify-writes.
+pub open spec fn history_is_contiguous<T>(history: AtomicHistory<T>) -> bool {
+    forall|low: Timestamp, middle: Timestamp, high: Timestamp|
+        #![trigger
+            history.contains_timestamp(low),
+            history.contains_timestamp(middle),
+            history.contains_timestamp(high)]
+        history.contains_timestamp(low) && history.contains_timestamp(high) && low <= middle <= high
+            ==> history.contains_timestamp(middle)
+}
+
+/// A read-modify-write reads the newest write of a contiguous history.
+///
+/// RC11 only makes it read the write immediately before its own, so the
+/// timestamp after the one it reads must be free. Without gaps, only the newest
+/// write has a free successor.
+pub proof fn lemma_update_reads_newest<T>(
+    history: AtomicHistory<T>,
+    newest: Timestamp,
+    load_timestamp: Timestamp,
+)
+    requires
+        history_is_contiguous(history),
+        history.is_max_timestamp(newest),
+        history.contains_timestamp(load_timestamp),
+        !history.contains_timestamp(load_timestamp + 1),
+    ensures
+        load_timestamp == newest,
+{
+    if load_timestamp < newest {
+        assert(history.contains_timestamp(load_timestamp + 1));
+    }
+}
+
+/// Appending immediately after the newest write keeps a history contiguous.
+pub proof fn lemma_append_contiguous<T>(
+    history: AtomicHistory<T>,
+    newest: Timestamp,
+    value: T,
+    message_view: ThreadView,
+)
+    requires
+        history_is_contiguous(history),
+        history.is_max_timestamp(newest),
+    ensures
+        history_is_contiguous(history.insert(newest + 1, value, message_view)),
+{
+    broadcast use vstd::atomic_weak::group_view_history;
+
+    let next = history.insert(newest + 1, value, message_view);
+    assert forall|low: Timestamp, middle: Timestamp, high: Timestamp|
+        #![trigger
+            next.contains_timestamp(low),
+            next.contains_timestamp(middle),
+            next.contains_timestamp(high)]
+        next.contains_timestamp(low) && next.contains_timestamp(high) && low <= middle
+            <= high implies next.contains_timestamp(middle) by {
+        assert(high == newest + 1 || history.contains_timestamp(high));
+        if middle <= newest {
+            assert(history.contains_timestamp(low));
+            assert(history.contains_timestamp(newest));
+            assert(history.contains_timestamp(middle));
+        }
+    };
+}
+
 /// The partial order used for weak-memory views, written from old to new.
 pub open spec fn view_le(old_view: ThreadView, new_view: ThreadView) -> bool {
     new_view.contains(old_view)

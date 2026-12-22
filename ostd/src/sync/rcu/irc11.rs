@@ -397,7 +397,7 @@ impl<P: NonNullPtr> Irc11RcuOption<P> {
             final(context).participant() == old(context).participant(),
             final(context)@.contains(old(context)@),
     {
-        let (ptr, Tracked(ownership)) = match value {
+        let (ptr, Tracked(ownership)): (_, Tracked<Option<P::Permission>>) = match value {
             Some(value) => {
                 let (ptr, Tracked(owned)) = value.into_raw();
                 (ptr.as_ptr(), Tracked(Some(owned)))
@@ -595,7 +595,7 @@ impl<P: NonNullPtr> Irc11RcuOption<P> {
                 &&& pending.record().removal.observed_by(final(context)@)
             },
     {
-        let (ptr, Tracked(ownership)) = match value {
+        let (ptr, Tracked(ownership)): (_, Tracked<Option<P::Permission>>) = match value {
             Some(value) => {
                 let (ptr, Tracked(owned)) = value.into_raw();
                 (ptr.as_ptr(), Tracked(Some(owned)))
